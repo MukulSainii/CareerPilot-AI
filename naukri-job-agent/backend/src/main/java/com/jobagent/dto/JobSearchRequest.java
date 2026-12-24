@@ -19,6 +19,13 @@ public record JobSearchRequest(
 
         @Min(1)
         @Max(25)
-        Integer maxResults
+        Integer maxResults,
+
+        @Min(1)
+        @Max(30)
+        Integer postedWithinDays
 ) {
+    public JobSearchRequest(String title, String location, Integer experienceYears, Integer maxResults) {
+        this(title, location, experienceYears, maxResults, null);
+    }
 }

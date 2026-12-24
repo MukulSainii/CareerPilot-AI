@@ -36,8 +36,11 @@ public class JobController {
             @RequestParam(required = false) String company,
             @RequestParam(required = false) String location,
             @RequestParam(required = false) Integer experience,
-            @RequestParam(required = false) JobSource source) {
-        return ResponseEntity.ok(jobSearchService.listJobs(title, company, location, experience, source));
+            @RequestParam(required = false) JobSource source,
+            @RequestParam(required = false) Integer postedWithinDays) {
+        return ResponseEntity.ok(
+                jobSearchService.listJobs(title, company, location, experience, source, postedWithinDays)
+        );
     }
 
     @PostMapping("/import")

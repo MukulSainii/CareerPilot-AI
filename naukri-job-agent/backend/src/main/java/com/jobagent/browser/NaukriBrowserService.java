@@ -20,12 +20,15 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Permitted Playwright Java integration for Naukri job discovery.
@@ -44,6 +47,7 @@ public class NaukriBrowserService implements BrowserAutomationService {
     private static final int DEFAULT_MAX_RESULTS = 10;
     private static final String NAUKRI_LOGIN_URL = "https://www.naukri.com/nlogin/login";
     private static final long LOGIN_WINDOW_MAX_MINUTES = 10L;
+    private static final Pattern DAYS_AGO_PATTERN = Pattern.compile("(\\d+)\\+?\\s*day");
 
     private final BrowserConfig browserConfig;
     private final AtomicBoolean loginInProgress = new AtomicBoolean(false);
@@ -212,6 +216,9 @@ public class NaukriBrowserService implements BrowserAutomationService {
         if (request.experienceYears() != null) {
             params.add("experience=" + request.experienceYears());
         }
+        if (request.postedWithinDays() != null) {
+            params.add("jobAge=" + request.postedWithinDays());
+        }
         return url + "?" + String.join("&", params);
     }
 
@@ -240,6 +247,7 @@ public class NaukriBrowserService implements BrowserAutomationService {
             ElementHandle companyEl = card.querySelector("a.comp-name, a.subTitle");
             ElementHandle locationEl = card.querySelector("span.locWdth, li.location span");
             ElementHandle descEl = card.querySelector("span.job-desc, div.job-description");
+            ElementHandle postedEl = card.querySelector("span.job-post-day, span.fleft.fw500, div.type.br2 span");
 
             if (titleEl == null || companyEl == null) {
                 continue;
@@ -250,6 +258,7 @@ public class NaukriBrowserService implements BrowserAutomationService {
             String url = titleEl.getAttribute("href");
             String location = locationEl != null ? safeText(locationEl) : request.location();
             String description = descEl != null ? safeText(descEl) : "";
+            LocalDate postedDate = parsePostedDate(postedEl != null ? safeText(postedEl) : null);
 
             if (title.isBlank() || company.isBlank()) {
                 continue;
@@ -270,11 +279,32 @@ public class NaukriBrowserService implements BrowserAutomationService {
                     null,
                     description,
                     url,
-                    null,
+                    postedDate,
                     JobSource.NAUKRI
             ));
         }
         return results;
+    }
+
+    LocalDate parsePostedDate(String rawText) {
+        if (rawText == null || rawText.isBlank()) {
+            return null;
+        }
+        String lower = rawText.trim().toLowerCase(Locale.ROOT);
+        LocalDate today = LocalDate.now();
+        if (lower.contains("just now") || lower.contains("today") || lower.contains("hour") || lower.contains("minute") || lower.contains("few")) {
+            return today;
+        }
+        Matcher matcher = DAYS_AGO_PATTERN.matcher(lower);
+        if (matcher.find()) {
+            try {
+                int daysAgo = Integer.parseInt(matcher.group(1));
+                return today.minusDays(daysAgo);
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private String safeText(ElementHandle handle) {

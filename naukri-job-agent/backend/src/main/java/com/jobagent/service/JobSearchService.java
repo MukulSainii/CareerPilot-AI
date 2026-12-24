@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URI;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -122,6 +123,17 @@ public class JobSearchService {
             String locationFilter,
             Integer experienceYears,
             JobSource sourceFilter) {
+        return listJobs(titleFilter, companyFilter, locationFilter, experienceYears, sourceFilter, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<JobResponse> listJobs(
+            String titleFilter,
+            String companyFilter,
+            String locationFilter,
+            Integer experienceYears,
+            JobSource sourceFilter,
+            Integer postedWithinDays) {
         List<String> configuredSkills = loadConfiguredSkills();
         return jobRepository.findAllByOrderByCreatedAtDesc().stream()
                 .filter(job -> matchesText(job.getTitle(), titleFilter))
@@ -129,8 +141,20 @@ public class JobSearchService {
                 .filter(job -> matchesText(job.getLocation(), locationFilter))
                 .filter(job -> matchesExperience(job, experienceYears))
                 .filter(job -> sourceFilter == null || job.getSource() == sourceFilter)
+                .filter(job -> matchesPostedWithinDays(job, postedWithinDays))
                 .map(job -> toResponse(job, configuredSkills))
                 .toList();
+    }
+
+    private boolean matchesPostedWithinDays(Job job, Integer postedWithinDays) {
+        if (postedWithinDays == null || postedWithinDays <= 0) {
+            return true;
+        }
+        if (job.getPostedDate() == null) {
+            return false;
+        }
+        LocalDate cutoff = LocalDate.now().minusDays(postedWithinDays);
+        return !job.getPostedDate().isBefore(cutoff);
     }
 
     @Transactional(readOnly = true)
@@ -158,7 +182,13 @@ public class JobSearchService {
         Integer experience = request.experienceYears() != null
                 ? request.experienceYears()
                 : prefs.getMinimumExperience();
-        return new JobSearchRequest(request.title(), location, experience, request.maxResults());
+        return new JobSearchRequest(
+                request.title(),
+                location,
+                experience,
+                request.maxResults(),
+                request.postedWithinDays()
+        );
     }
 
     private List<String> loadConfiguredSkills() {

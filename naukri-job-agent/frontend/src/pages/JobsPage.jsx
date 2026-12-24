@@ -69,7 +69,13 @@ function JobsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [infoMessage, setInfoMessage] = useState(null);
-  const [filters, setFilters] = useState({ title: '', location: '', experience: '', source: '' });
+  const [filters, setFilters] = useState({
+    title: '',
+    location: '',
+    experience: '',
+    source: '',
+    postedWithinDays: '',
+  });
   const [searching, setSearching] = useState(false);
   const [openingLogin, setOpeningLogin] = useState(false);
 
@@ -229,7 +235,7 @@ function JobsPage() {
   };
 
   const handleResetFilters = () => {
-    const empty = { title: '', location: '', experience: '', source: '' };
+    const empty = { title: '', location: '', experience: '', source: '', postedWithinDays: '' };
     setFilters(empty);
     loadJobs(empty);
   };
@@ -244,6 +250,7 @@ function JobsPage() {
         title,
         location: filters.location.trim() || undefined,
         experienceYears: filters.experience ? Number(filters.experience) : undefined,
+        postedWithinDays: filters.postedWithinDays ? Number(filters.postedWithinDays) : undefined,
         maxResults: 10,
       });
       setInfoMessage(
@@ -295,6 +302,18 @@ function JobsPage() {
       return `${job.experienceMin}–${job.experienceMax} yrs`;
     }
     return job.experienceMin != null ? `${job.experienceMin}+ yrs` : `Up to ${job.experienceMax} yrs`;
+  };
+
+  const formatPostedDate = (dateStr) => {
+    if (!dateStr) return 'Unknown';
+    const posted = new Date(`${dateStr}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const diffDays = Math.round((today - posted) / (1000 * 60 * 60 * 24));
+    if (diffDays <= 0) return 'Today';
+    if (diffDays === 1) return '1 day ago';
+    if (diffDays <= 30) return `${diffDays} days ago`;
+    return dateStr;
   };
 
   const formatSalary = (job) => {
@@ -378,7 +397,7 @@ function JobsPage() {
 
           <Box component="form" onSubmit={handleFilterSubmit}>
             <Grid container spacing={2} sx={{ alignItems: 'center' }}>
-              <Grid size={{ xs: 12, sm: 3 }}>
+              <Grid size={{ xs: 12, sm: 2.5 }}>
                 <TextField
                   label="Title / Role"
                   size="small"
@@ -387,7 +406,7 @@ function JobsPage() {
                   onChange={(e) => setFilters((prev) => ({ ...prev, title: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 12, sm: 3 }}>
+              <Grid size={{ xs: 12, sm: 2 }}>
                 <TextField
                   label="Location"
                   size="small"
@@ -396,9 +415,9 @@ function JobsPage() {
                   onChange={(e) => setFilters((prev) => ({ ...prev, location: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 2 }}>
+              <Grid size={{ xs: 6, sm: 1.5 }}>
                 <TextField
-                  label="Experience (yrs)"
+                  label="Exp (yrs)"
                   type="number"
                   size="small"
                   fullWidth
@@ -406,6 +425,25 @@ function JobsPage() {
                   value={filters.experience}
                   onChange={(e) => setFilters((prev) => ({ ...prev, experience: e.target.value }))}
                 />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 2 }}>
+                <TextField
+                  select
+                  label="Posted"
+                  size="small"
+                  fullWidth
+                  value={filters.postedWithinDays}
+                  onChange={(e) =>
+                    setFilters((prev) => ({ ...prev, postedWithinDays: e.target.value }))
+                  }
+                >
+                  <MenuItem value="">Any time</MenuItem>
+                  <MenuItem value="1">Last 1 day</MenuItem>
+                  <MenuItem value="3">Last 3 days</MenuItem>
+                  <MenuItem value="7">Last 7 days</MenuItem>
+                  <MenuItem value="15">Last 15 days</MenuItem>
+                  <MenuItem value="30">Last 30 days</MenuItem>
+                </TextField>
               </Grid>
               <Grid size={{ xs: 6, sm: 2 }}>
                 <TextField
@@ -422,7 +460,7 @@ function JobsPage() {
                   <MenuItem value="MANUAL_TEXT">Manual Text</MenuItem>
                 </TextField>
               </Grid>
-              <Grid size={{ xs: 12, sm: 2 }}>
+              <Grid size={{ xs: 6, sm: 2 }}>
                 <Stack direction="row" spacing={1}>
                   <Button type="submit" variant="contained" size="small" fullWidth>
                     Filter
@@ -489,6 +527,7 @@ function JobsPage() {
                   <TableCell>Location</TableCell>
                   <TableCell>Experience</TableCell>
                   <TableCell>Salary</TableCell>
+                  <TableCell>Posted</TableCell>
                   <TableCell>Match</TableCell>
                   <TableCell>Source</TableCell>
                   <TableCell align="right">Actions</TableCell>
@@ -515,6 +554,11 @@ function JobsPage() {
                     <TableCell>{job.location || 'Not specified'}</TableCell>
                     <TableCell>{formatExperience(job)}</TableCell>
                     <TableCell>{formatSalary(job)}</TableCell>
+                    <TableCell>
+                      <Typography variant="body2" color="text.secondary">
+                        {formatPostedDate(job.postedDate)}
+                      </Typography>
+                    </TableCell>
                     <TableCell>
                       {analysis ? (
                         <Chip

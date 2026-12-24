@@ -47,4 +47,21 @@ class NaukriBrowserServiceTest {
         assertThat(result.launched()).isFalse();
         assertThat(result.message()).contains("disabled");
     }
+
+    @Test
+    void appendsJobAgeParamAndParsesRelativePostedDates() {
+        NaukriBrowserService service = new NaukriBrowserService(new BrowserConfig());
+        String url = service.buildPermittedSearchUrl(
+                new JobSearchRequest("Java Developer", "Pune", 3, 10, 3)
+        );
+        assertThat(url).contains("jobAge=3");
+
+        java.time.LocalDate today = java.time.LocalDate.now();
+        assertThat(service.parsePostedDate("Just now")).isEqualTo(today);
+        assertThat(service.parsePostedDate("Few hours ago")).isEqualTo(today);
+        assertThat(service.parsePostedDate("1 day ago")).isEqualTo(today.minusDays(1));
+        assertThat(service.parsePostedDate("3 days ago")).isEqualTo(today.minusDays(3));
+        assertThat(service.parsePostedDate("30+ days ago")).isEqualTo(today.minusDays(30));
+        assertThat(service.parsePostedDate(null)).isNull();
+    }
 }
