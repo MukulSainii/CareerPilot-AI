@@ -77,7 +77,7 @@ function ApplicationsPage() {
   const [savingMissing, setSavingMissing] = useState(false);
   const [statusFilter, setStatusFilter] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedPendingIds, setSelectedPendingIds] = useState([]);
+  const [selectedIds, setSelectedIds] = useState([]);
   const [batchApproving, setBatchApproving] = useState(false);
   const [bulkMissingAnswers, setBulkMissingAnswers] = useState({});
   const [savingBulkMissing, setSavingBulkMissing] = useState(false);
@@ -131,21 +131,40 @@ function ApplicationsPage() {
   });
   const uniquePendingMissing = Array.from(uniquePendingMissingMap.values());
 
-  const allPendingSelected =
-    pendingApps.length > 0 && pendingApps.every((a) => selectedPendingIds.includes(a.id));
-  const somePendingSelected =
-    selectedPendingIds.length > 0 && !allPendingSelected;
+  const filteredApplications = applications.filter((app) => {
+    const matchesStatus = !statusFilter || app.applicationStatus === statusFilter;
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (app.jobTitle && app.jobTitle.toLowerCase().includes(q)) ||
+      (app.companyName && app.companyName.toLowerCase().includes(q));
+    return matchesStatus && matchesSearch;
+  });
 
-  const toggleSelectAllPending = () => {
-    if (allPendingSelected) {
-      setSelectedPendingIds([]);
+  // Allow selecting both PENDING_APPROVAL and APPROVED rows (only APPLIED/REJECTED rows are locked)
+  const isSelectable = (app) =>
+    app.applicationStatus === 'PENDING_APPROVAL' || app.applicationStatus === 'APPROVED';
+
+  const selectableVisibleApps = filteredApplications.filter(isSelectable);
+  const allVisibleSelected =
+    selectableVisibleApps.length > 0 &&
+    selectableVisibleApps.every((a) => selectedIds.includes(a.id));
+  const someVisibleSelected =
+    selectableVisibleApps.some((a) => selectedIds.includes(a.id)) && !allVisibleSelected;
+
+  const selectedPendingApps = pendingApps.filter((a) => selectedIds.includes(a.id));
+  const selectedApprovedWithUrl = approvedAppsWithUrl.filter((a) => selectedIds.includes(a.id));
+
+  const toggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setSelectedIds([]);
     } else {
-      setSelectedPendingIds(pendingApps.map((a) => a.id));
+      setSelectedIds(selectableVisibleApps.map((a) => a.id));
     }
   };
 
-  const toggleSelectPending = (appId) => {
-    setSelectedPendingIds((prev) =>
+  const toggleSelectRow = (appId) => {
+    setSelectedIds((prev) =>
       prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId]
     );
   };
@@ -162,7 +181,7 @@ function ApplicationsPage() {
     try {
       const result = await fillMissingForPending(payload);
       setBulkMissingAnswers({});
-      setSelectedPendingIds([]);
+      setSelectedIds([]);
       setInfoMessage(
         `Saved missing details once and auto-filled ${result.succeededCount} pending job(s). Review and approve selected jobs below.`
       );
@@ -175,13 +194,11 @@ function ApplicationsPage() {
   };
 
   const handleBatchApprove = async () => {
-    const targets = pendingApps
-      .filter((a) => selectedPendingIds.includes(a.id))
-      .map((a) => ({
-        applicationId: a.id,
-        jobId: a.jobId,
-        applicationVersion: a.applicationVersion,
-      }));
+    const targets = selectedPendingApps.map((a) => ({
+      applicationId: a.id,
+      jobId: a.jobId,
+      applicationVersion: a.applicationVersion,
+    }));
     if (targets.length === 0) return;
 
     setBatchApproving(true);
@@ -191,9 +208,9 @@ function ApplicationsPage() {
         targets,
         reason: 'Explicit batch approval after reviewing pending queue',
       });
-      setSelectedPendingIds([]);
+      setSelectedIds([]);
       setInfoMessage(
-        `Approved ${result.succeededCount} application(s) (${result.skippedCount} skipped). Open each approved Naukri link below to complete submission safely.`
+        `Approved ${result.succeededCount} application(s) (${result.skippedCount} skipped). Select approved jobs to open their Naukri links and complete submission.`
       );
       await loadAll();
     } catch (err) {
@@ -201,6 +218,13 @@ function ApplicationsPage() {
     } finally {
       setBatchApproving(false);
     }
+  };
+
+  const handleOpenSelectedApprovedLinks = () => {
+    const list = selectedApprovedWithUrl.length > 0 ? selectedApprovedWithUrl : approvedAppsWithUrl;
+    list.forEach((app) => {
+      window.open(app.jobUrl, '_blank', 'noopener,noreferrer');
+    });
   };
 
   const handleOpenAllApprovedLinks = () => {
@@ -257,16 +281,6 @@ function ApplicationsPage() {
       setSavingMissing(false);
     }
   };
-
-  const filteredApplications = applications.filter((app) => {
-    const matchesStatus = !statusFilter || app.applicationStatus === statusFilter;
-    const q = searchQuery.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      (app.jobTitle && app.jobTitle.toLowerCase().includes(q)) ||
-      (app.companyName && app.companyName.toLowerCase().includes(q));
-    return matchesStatus && matchesSearch;
-  });
 
   const openApplicationPreview = async (app) => {
     setSelectedApp(app);
@@ -573,17 +587,29 @@ function ApplicationsPage() {
               Tracked Applications ({filteredApplications.length})
             </Typography>
           </Stack>
-          {pendingApps.length > 0 && (
-            <Button
-              variant="contained"
-              color="success"
-              startIcon={batchApproving ? <CircularProgress size={16} color="inherit" /> : <CheckCircleOutlineIcon />}
-              disabled={batchApproving || selectedPendingIds.length === 0}
-              onClick={handleBatchApprove}
-            >
-              {batchApproving ? 'Approving...' : `Approve Selected (${selectedPendingIds.length})`}
-            </Button>
-          )}
+          <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+            {selectedApprovedWithUrl.length > 0 && (
+              <Button
+                variant="outlined"
+                color="success"
+                startIcon={<OpenInNewIcon />}
+                onClick={handleOpenSelectedApprovedLinks}
+              >
+                Open Selected Approved ({selectedApprovedWithUrl.length})
+              </Button>
+            )}
+            {pendingApps.length > 0 && (
+              <Button
+                variant="contained"
+                color="success"
+                startIcon={batchApproving ? <CircularProgress size={16} color="inherit" /> : <CheckCircleOutlineIcon />}
+                disabled={batchApproving || selectedPendingApps.length === 0}
+                onClick={handleBatchApprove}
+              >
+                {batchApproving ? 'Approving...' : `Approve Selected (${selectedPendingApps.length})`}
+              </Button>
+            )}
+          </Stack>
         </Box>
         <Divider />
 
@@ -606,11 +632,11 @@ function ApplicationsPage() {
                 <TableRow>
                   <TableCell padding="checkbox">
                     <Checkbox
-                      checked={allPendingSelected}
-                      indeterminate={somePendingSelected}
-                      disabled={pendingApps.length === 0}
-                      onChange={toggleSelectAllPending}
-                      slotProps={{ input: { 'aria-label': 'Select all pending applications' } }}
+                      checked={allVisibleSelected}
+                      indeterminate={someVisibleSelected}
+                      disabled={selectableVisibleApps.length === 0}
+                      onChange={toggleSelectAllVisible}
+                      slotProps={{ input: { 'aria-label': 'Select all applications' } }}
                     />
                   </TableCell>
                   <TableCell>Job Title</TableCell>
@@ -627,12 +653,23 @@ function ApplicationsPage() {
                 {filteredApplications.map((app) => (
                   <TableRow key={app.id} hover>
                     <TableCell padding="checkbox">
-                      <Checkbox
-                        checked={selectedPendingIds.includes(app.id)}
-                        disabled={app.applicationStatus !== 'PENDING_APPROVAL'}
-                        onChange={() => toggleSelectPending(app.id)}
-                        slotProps={{ input: { 'aria-label': `Select ${app.jobTitle}` } }}
-                      />
+                      {isSelectable(app) ? (
+                        <Checkbox
+                          checked={selectedIds.includes(app.id)}
+                          onChange={() => toggleSelectRow(app.id)}
+                          slotProps={{ input: { 'aria-label': `Select ${app.jobTitle}` } }}
+                        />
+                      ) : (
+                        <Tooltip title={`${app.applicationStatus} applications cannot be batch-selected`}>
+                          <span>
+                            <Checkbox
+                              checked={false}
+                              disabled
+                              slotProps={{ input: { 'aria-label': `Select ${app.jobTitle}` } }}
+                            />
+                          </span>
+                        </Tooltip>
+                      )}
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2" fontWeight={600}>

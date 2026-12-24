@@ -111,4 +111,35 @@ describe('ApplicationsPage', () => {
       expect(screen.getAllByText(/Recruiter Question/).length).toBeGreaterThanOrEqual(2);
     });
   });
+
+  it('allows selecting approved applications to open their job links', async () => {
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([
+      {
+        id: 21,
+        jobId: 5,
+        jobTitle: 'Approved Spring Boot Role',
+        companyName: 'SkyNet Labs',
+        jobUrl: 'https://www.naukri.com/job-listings-skynet-999',
+        resumeFileName: 'cv.pdf',
+        resumeIsOriginal: true,
+        matchScore: 90,
+        applicationStatus: 'APPROVED',
+        approvalStatus: 'APPROVED',
+        applicationVersion: 1,
+        preparedFields: { 'Full Name': 'Aarav Mehta' },
+        missingFields: [],
+      },
+    ]);
+
+    render(<ApplicationsPage />);
+
+    const checkbox = await screen.findByRole('checkbox', { name: 'Select Approved Spring Boot Role' });
+    expect(checkbox).toBeEnabled();
+    fireEvent.click(checkbox);
+
+    await waitFor(() => {
+      expect(checkbox).toBeChecked();
+      expect(screen.getByRole('button', { name: /Open Selected Approved \(1\)/i })).toBeInTheDocument();
+    });
+  });
 });
