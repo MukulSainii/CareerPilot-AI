@@ -188,6 +188,9 @@ function JobsPage() {
         fetchAnalyses().catch(() => []),
       ]);
       setJobs(Array.isArray(jobsData) ? jobsData : []);
+      setSelectedJobIds((prev) =>
+        prev.filter((id) => (Array.isArray(jobsData) ? jobsData : []).some((j) => j.id === id))
+      );
       const mapped = {};
       if (Array.isArray(analysesData)) {
         analysesData.forEach((item) => {
