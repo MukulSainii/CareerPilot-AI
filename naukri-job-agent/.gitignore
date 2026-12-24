@@ -1,0 +1,33 @@
+# Environment secrets
+.env
+*.local
+.browser-session/
+
+# Java / Maven
+backend/target/
+*.class
+*.jar
+*.war
+*.log
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+
+# Uploaded & Generated Resumes (keep directory placeholders)
+documents/original-resumes/*
+!documents/original-resumes/.gitkeep
+documents/generated-resumes/*
+!documents/generated-resumes/.gitkeep
+
+# IDEs
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# OS
+.DS_Store
+Thumbs.db

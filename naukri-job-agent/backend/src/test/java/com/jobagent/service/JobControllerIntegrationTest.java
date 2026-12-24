@@ -1,0 +1,190 @@
+package com.jobagent.service;
+
+import com.jobagent.browser.BrowserAutomationService;
+import com.jobagent.browser.BrowserAutomationService.BrowserSearchResult;
+import com.jobagent.dto.JobImportRequest;
+import com.jobagent.entity.enums.JobSource;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles("test")
+@Transactional
+class JobControllerIntegrationTest {
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @MockitoBean
+    private BrowserAutomationService browserAutomationService;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void importJobPersistsExtractsNaukriIdAndConfiguredSkills() throws Exception {
+        String payload = """
+                {
+                  "title": "Java Full Stack Developer",
+                  "companyName": "Acme Cloud Tech",
+                  "location": "Pune",
+                  "experienceMin": 3,
+                  "experienceMax": 5,
+                  "salaryMin": 1200000,
+                  "salaryMax": 2000000,
+                  "jobDescription": "Looking for Java, Spring Boot, Microservices, React, and MySQL experience with REST API design.",
+                  "jobUrl": "https://www.naukri.com/job-listings-java-full-stack-developer-acme-1234567890",
+                  "postedDate": "2026-12-22"
+                }
+                """;
+
+        MvcResult result = mockMvc.perform(post("/api/jobs/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.source").value("NAUKRI"))
+                .andExpect(jsonPath("$.externalJobId").value("1234567890"))
+                .andExpect(jsonPath("$.extractedSkills").isArray())
+                .andExpect(jsonPath("$.extractedSkills[0]").value("Java"))
+                .andReturn();
+
+        JsonNode created = objectMapper.readTree(result.getResponse().getContentAsString());
+        long jobId = created.get("id").asLong();
+
+        mockMvc.perform(get("/api/jobs/{id}", jobId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.companyName").value("Acme Cloud Tech"));
+
+        mockMvc.perform(get("/api/jobs")
+                        .param("location", "pune")
+                        .param("experience", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // Duplicate import returns 409 Conflict
+        mockMvc.perform(post("/api/jobs/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void importRejectsInvalidUrlAndExperienceRange() throws Exception {
+        String invalidUrlPayload = """
+                {
+                  "title": "Backend Engineer",
+                  "companyName": "BadUrl Corp",
+                  "jobDescription": "Java Spring Boot",
+                  "jobUrl": "javascript:alert(1)"
+                }
+                """;
+        mockMvc.perform(post("/api/jobs/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidUrlPayload))
+                .andExpect(status().isBadRequest());
+
+        String invalidRangePayload = """
+                {
+                  "title": "Backend Engineer",
+                  "companyName": "Range Corp",
+                  "experienceMin": 6,
+                  "experienceMax": 3,
+                  "jobDescription": "Java Spring Boot"
+                }
+                """;
+        mockMvc.perform(post("/api/jobs/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidRangePayload))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void searchReturnsManualFallbackWhenBrowserDisabled() throws Exception {
+        when(browserAutomationService.isEnabled()).thenReturn(false);
+        when(browserAutomationService.searchJobs(any())).thenReturn(new BrowserSearchResult(
+                true,
+                "Automated browser search is disabled. Use manual import.",
+                List.of()
+        ));
+
+        String searchPayload = """
+                {
+                  "title": "Java Developer",
+                  "location": "Ahmedabad",
+                  "experienceYears": 4
+                }
+                """;
+
+        mockMvc.perform(post("/api/jobs/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(searchPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("MANUAL_FALLBACK"))
+                .andExpect(jsonPath("$.manualFallbackRequired").value(true))
+                .andExpect(jsonPath("$.savedCount").value(0));
+    }
+
+    @Test
+    void searchSavesDiscoveredJobsAndSkipsDuplicates() throws Exception {
+        when(browserAutomationService.isEnabled()).thenReturn(true);
+
+        JobImportRequest first = new JobImportRequest(
+                "9876543210", "Spring Boot Developer", "FinTech Labs", "Bangalore",
+                3, 5, new BigDecimal("1400000"), new BigDecimal("2200000"),
+                "Spring Boot, Kafka, MySQL microservices",
+                "https://www.naukri.com/job-listings-spring-boot-9876543210",
+                LocalDate.of(2026, 12, 23), JobSource.NAUKRI
+        );
+        JobImportRequest duplicate = new JobImportRequest(
+                "9876543210", "Spring Boot Developer", "FinTech Labs", "Bangalore",
+                3, 5, null, null,
+                "Duplicate listing",
+                "https://www.naukri.com/job-listings-spring-boot-9876543210",
+                null, JobSource.NAUKRI
+        );
+
+        when(browserAutomationService.searchJobs(any())).thenReturn(new BrowserSearchResult(
+                false,
+                "Discovered 2 listings.",
+                List.of(first, duplicate)
+        ));
+
+        String searchPayload = """
+                {
+                  "title": "Spring Boot Developer",
+                  "location": "Bangalore",
+                  "experienceYears": 4
+                }
+                """;
+
+        mockMvc.perform(post("/api/jobs/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(searchPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.mode").value("PLAYWRIGHT_PERMITTED"))
+                .andExpect(jsonPath("$.discoveredCount").value(2))
+                .andExpect(jsonPath("$.savedCount").value(1))
+                .andExpect(jsonPath("$.duplicateCount").value(1));
+    }
+}

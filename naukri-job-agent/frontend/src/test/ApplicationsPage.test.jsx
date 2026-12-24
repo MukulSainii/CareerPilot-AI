@@ -1,0 +1,114 @@
+import React from 'react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { vi, describe, it, expect, beforeEach } from 'vitest';
+import ApplicationsPage from '../pages/ApplicationsPage.jsx';
+import * as applicationService from '../services/applicationService';
+import * as jobService from '../services/jobService';
+import * as resumeService from '../services/resumeService';
+
+describe('ApplicationsPage', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(jobService, 'fetchJobs').mockResolvedValue([]);
+    vi.spyOn(resumeService, 'fetchResumes').mockResolvedValue([]);
+    vi.spyOn(applicationService, 'fetchAuditLogs').mockResolvedValue([
+      {
+        id: 1,
+        applicationId: 10,
+        action: 'PREPARED',
+        actionDetails: 'Prepared v1 for review.',
+        createdAt: '2026-12-24T09:00:00Z',
+      },
+    ]);
+  });
+
+  it('displays pending application, opens preview, and triggers explicit approval', async () => {
+    const sampleApp = {
+      id: 10,
+      jobId: 1,
+      jobTitle: 'Java Full Stack Developer',
+      companyName: 'Orbit Software',
+      location: 'Pune',
+      resumeId: 2,
+      resumeFileName: 'resume_orbit.pdf',
+      resumeIsOriginal: false,
+      matchScore: 88,
+      applicationStatus: 'PENDING_APPROVAL',
+      approvalStatus: 'PENDING',
+      applicationVersion: 1,
+      preparedFields: { 'Full Name': 'Aarav Mehta', Email: 'aarav@example.com' },
+      missingFields: [],
+      preparationMode: 'MANUAL_APPLICATION_WORKFLOW',
+    };
+
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([sampleApp]);
+    const approveSpy = vi
+      .spyOn(applicationService, 'approveApplication')
+      .mockResolvedValue({
+        ...sampleApp,
+        applicationStatus: 'APPROVED',
+        approvalStatus: 'APPROVED',
+      });
+
+    render(<ApplicationsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Java Full Stack Developer')).toBeInTheDocument();
+      expect(screen.getByText('Orbit Software')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText('Preview Java Full Stack Developer'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Aarav Mehta')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Approve v1/i }));
+
+    await waitFor(() => {
+      expect(approveSpy).toHaveBeenCalledWith(10, {
+        applicationVersion: 1,
+        jobId: 1,
+        reason: undefined,
+      });
+      expect(screen.getByText(/Explicitly approved for version v1/i)).toBeInTheDocument();
+    });
+  });
+
+  it('shows exact missing fields with source labels on hover over the missing chip', async () => {
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([
+      {
+        id: 11,
+        jobId: 2,
+        jobTitle: 'Java Developer',
+        companyName: 'TestCorp',
+        resumeFileName: 'cv.pdf',
+        resumeIsOriginal: true,
+        matchScore: 80,
+        applicationStatus: 'PENDING_APPROVAL',
+        approvalStatus: 'PENDING',
+        applicationVersion: 1,
+        preparedFields: { 'Full Name': 'Aarav Mehta' },
+        missingFields: ['Phone', 'Notice Period', 'Willing to relocate?'],
+        missingFieldDetails: [
+          { fieldName: 'Phone', source: 'RESUME', description: 'Missing in your uploaded resume.' },
+          { fieldName: 'Notice Period', source: 'NAUKRI_PROFILE', description: 'Missing from your candidate / Naukri profile.' },
+          { fieldName: 'Willing to relocate?', source: 'RECRUITER_QUESTION', description: 'Recruiter screening question.' },
+        ],
+      },
+    ]);
+
+    render(<ApplicationsPage />);
+
+    const missingChip = await screen.findByText('3 missing');
+    fireEvent.mouseOver(missingChip);
+
+    await waitFor(() => {
+      expect(screen.getAllByText(/Phone/).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/Notice Period/).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/Willing to relocate\?/).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/Naukri Profile/).length).toBeGreaterThanOrEqual(2);
+      expect(screen.getAllByText(/Recruiter Question/).length).toBeGreaterThanOrEqual(2);
+    });
+  });
+});
