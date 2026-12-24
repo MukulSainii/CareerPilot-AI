@@ -670,6 +670,7 @@ function ApplicationsPage() {
                   <TableCell>Version</TableCell>
                   <TableCell>Missing Fields</TableCell>
                   <TableCell>Status</TableCell>
+                  <TableCell>Apply</TableCell>
                   <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
@@ -750,6 +751,46 @@ function ApplicationsPage() {
                         size="small"
                         color={statusColor(app.applicationStatus)}
                       />
+                    </TableCell>
+                    <TableCell>
+                      {app.applicationStatus === 'APPROVED' ? (
+                        app.jobUrl ? (
+                          <Tooltip title="Open approved job link in a new tab to submit manually">
+                            <Button
+                              variant="contained"
+                              color="success"
+                              size="small"
+                              endIcon={<OpenInNewIcon fontSize="small" />}
+                              component="a"
+                              href={app.jobUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`Apply to ${app.jobTitle}`}
+                              sx={{ whiteSpace: 'nowrap' }}
+                            >
+                              Apply Job
+                            </Button>
+                          </Tooltip>
+                        ) : (
+                          <Tooltip title="Missing job URL — open Preview to add it before applying">
+                            <span>
+                              <Button
+                                variant="outlined"
+                                color="success"
+                                size="small"
+                                disabled
+                                sx={{ whiteSpace: 'nowrap' }}
+                              >
+                                Apply Job
+                              </Button>
+                            </span>
+                          </Tooltip>
+                        )
+                      ) : (
+                        <Typography variant="body2" color="text.secondary">
+                          —
+                        </Typography>
+                      )}
                     </TableCell>
                     <TableCell align="right">
                       <Tooltip title="Preview Application">

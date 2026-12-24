@@ -153,6 +153,9 @@ describe('ApplicationsPage', () => {
     await waitFor(() => {
       expect(checkbox).toBeChecked();
       expect(screen.getByRole('button', { name: /Open Selected Approved \(1\)/i })).toBeInTheDocument();
+      const applyLink = screen.getByRole('link', { name: /Apply to Approved Spring Boot Role/i });
+      expect(applyLink).toHaveAttribute('href', 'https://www.naukri.com/job-listings-skynet-999');
+      expect(applyLink).toHaveAttribute('target', '_blank');
     });
   });
 
