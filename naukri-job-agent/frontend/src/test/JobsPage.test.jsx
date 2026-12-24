@@ -1,9 +1,10 @@
 import React from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import JobsPage from '../pages/JobsPage.jsx';
 import * as jobService from '../services/jobService';
+import * as applicationService from '../services/applicationService';
 
 describe('JobsPage', () => {
   beforeEach(() => {
@@ -76,6 +77,61 @@ describe('JobsPage', () => {
 
     await waitFor(() => {
       expect(screen.getByText(/Automated browser search is disabled/i)).toBeInTheDocument();
+    });
+  });
+
+  it('opens review state on /applications when preparing from match analysis popup', async () => {
+    const sampleJob = {
+      id: 7,
+      title: 'Spring Boot Engineer',
+      companyName: 'FinStack',
+      location: 'Pune',
+      experienceMin: 3,
+      experienceMax: 5,
+      jobDescription: 'Spring Boot and Microservices role.',
+      source: 'NAUKRI',
+      extractedSkills: ['Spring Boot'],
+    };
+    const sampleAnalysis = {
+      jobId: 7,
+      matchScore: 84,
+      recommendation: 'STRONG_MATCH',
+      experienceMatch: true,
+      analysisSource: 'AI',
+      matchingSkills: ['Spring Boot'],
+      missingSkills: [],
+      explanation: 'Strong backend alignment.',
+    };
+    const preparedApp = { id: 55, jobId: 7, jobTitle: 'Spring Boot Engineer', applicationVersion: 1 };
+
+    vi.spyOn(jobService, 'fetchJobs').mockResolvedValue([sampleJob]);
+    vi.spyOn(jobService, 'fetchAnalyses').mockResolvedValue([sampleAnalysis]);
+    vi.spyOn(applicationService, 'prepareApplication').mockResolvedValue(preparedApp);
+
+    function ApplicationsLocationProbe() {
+      const loc = useLocation();
+      return <div data-testid="nav-state">{JSON.stringify(loc.state)}</div>;
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/jobs']}>
+        <Routes>
+          <Route path="/jobs" element={<JobsPage />} />
+          <Route path="/applications" element={<ApplicationsLocationProbe />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    const badge = await screen.findByText(/84% • STRONG_MATCH/);
+    fireEvent.click(badge);
+
+    const prepareBtn = await screen.findByRole('button', { name: /Prepare & Review for Approval/i });
+    fireEvent.click(prepareBtn);
+
+    await waitFor(() => {
+      expect(applicationService.prepareApplication).toHaveBeenCalledWith({ jobId: 7 });
+      const navState = JSON.parse(screen.getByTestId('nav-state').textContent);
+      expect(navState.openApplicationId).toBe(55);
     });
   });
 });

@@ -169,9 +169,14 @@ function JobsPage() {
     setPreparingJobId(job.id);
     setError(null);
     try {
-      await prepareApplication({ jobId: job.id });
+      const prepared = await prepareApplication({ jobId: job.id });
       setSelectedAnalysis(null);
-      navigate('/applications');
+      navigate('/applications', {
+        state: {
+          openApplicationId: prepared?.id,
+          preparedApplication: prepared,
+        },
+      });
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to prepare application.');
     } finally {
@@ -908,11 +913,19 @@ function JobsPage() {
               <Button
                 variant="outlined"
                 color="success"
-                startIcon={<PlaylistAddCheckIcon />}
+                startIcon={
+                  preparingJobId === selectedAnalysis.job.id ? (
+                    <CircularProgress size={16} color="inherit" />
+                  ) : (
+                    <PlaylistAddCheckIcon />
+                  )
+                }
                 disabled={preparingJobId === selectedAnalysis.job.id}
                 onClick={() => handlePrepareApplication(selectedAnalysis.job)}
               >
-                Prepare Application for Approval
+                {preparingJobId === selectedAnalysis.job.id
+                  ? 'Preparing...'
+                  : 'Prepare & Review for Approval'}
               </Button>
               <Button variant="contained" onClick={() => setSelectedAnalysis(null)}>
                 Close

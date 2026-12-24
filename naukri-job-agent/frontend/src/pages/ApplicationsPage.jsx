@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -52,6 +53,9 @@ import { fetchJobs } from '../services/jobService';
 import { fetchResumes } from '../services/resumeService';
 
 function ApplicationsPage() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const openedFromNavRef = useRef(null);
   const [applications, setApplications] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [resumes, setResumes] = useState([]);
@@ -282,7 +286,7 @@ function ApplicationsPage() {
     }
   };
 
-  const openApplicationPreview = async (app) => {
+  const openApplicationPreview = useCallback(async (app) => {
     setSelectedApp(app);
     setActionError(null);
     setReasonNote('');
@@ -294,7 +298,7 @@ function ApplicationsPage() {
     } catch {
       setAuditLogs([]);
     }
-  };
+  }, []);
 
   const handleApprove = async () => {
     if (!selectedApp) return;
@@ -386,6 +390,26 @@ function ApplicationsPage() {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    const targetId = location.state?.openApplicationId;
+    if (!targetId || loading || openedFromNavRef.current === targetId) return;
+
+    const targetApp =
+      applications.find((a) => a.id === targetId) ||
+      (location.state?.preparedApplication?.id === targetId
+        ? location.state.preparedApplication
+        : null);
+
+    if (targetApp) {
+      openedFromNavRef.current = targetId;
+      openApplicationPreview(targetApp);
+      setInfoMessage(
+        `Prepared "${targetApp.jobTitle}" (v${targetApp.applicationVersion}). Review the details below and explicitly Approve or Reject — nothing is submitted until you approve.`
+      );
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [applications, loading, location.pathname, location.state, navigate, openApplicationPreview]);
 
   const handlePrepareSubmit = async (event) => {
     event.preventDefault();

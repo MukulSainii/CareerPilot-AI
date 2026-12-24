@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import ApplicationsPage from '../pages/ApplicationsPage.jsx';
@@ -50,7 +51,11 @@ describe('ApplicationsPage', () => {
         approvalStatus: 'APPROVED',
       });
 
-    render(<ApplicationsPage />);
+    render(
+      <MemoryRouter>
+        <ApplicationsPage />
+      </MemoryRouter>
+    );
 
     await waitFor(() => {
       expect(screen.getByText('Java Full Stack Developer')).toBeInTheDocument();
@@ -98,7 +103,11 @@ describe('ApplicationsPage', () => {
       },
     ]);
 
-    render(<ApplicationsPage />);
+    render(
+      <MemoryRouter>
+        <ApplicationsPage />
+      </MemoryRouter>
+    );
 
     const missingChip = await screen.findByText('3 missing');
     fireEvent.mouseOver(missingChip);
@@ -131,7 +140,11 @@ describe('ApplicationsPage', () => {
       },
     ]);
 
-    render(<ApplicationsPage />);
+    render(
+      <MemoryRouter>
+        <ApplicationsPage />
+      </MemoryRouter>
+    );
 
     const checkbox = await screen.findByRole('checkbox', { name: 'Select Approved Spring Boot Role' });
     expect(checkbox).toBeEnabled();
@@ -140,6 +153,42 @@ describe('ApplicationsPage', () => {
     await waitFor(() => {
       expect(checkbox).toBeChecked();
       expect(screen.getByRole('button', { name: /Open Selected Approved \(1\)/i })).toBeInTheDocument();
+    });
+  });
+
+  it('auto-opens review and approval dialog when navigated with openApplicationId state', async () => {
+    const pendingApp = {
+      id: 42,
+      jobId: 9,
+      jobTitle: 'Senior Java Engineer',
+      companyName: 'CloudScale',
+      resumeFileName: 'cv.pdf',
+      resumeIsOriginal: true,
+      matchScore: 86,
+      applicationStatus: 'PENDING_APPROVAL',
+      approvalStatus: 'PENDING',
+      applicationVersion: 1,
+      preparedFields: { 'Full Name': 'Aarav Mehta' },
+      missingFields: [],
+      preparationMode: 'MANUAL_APPLICATION_WORKFLOW',
+    };
+
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([pendingApp]);
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          { pathname: '/applications', state: { openApplicationId: 42, preparedApplication: pendingApp } },
+        ]}
+      >
+        <ApplicationsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Senior Java Engineer \(v1\)/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Approve v1/i })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Reject$/i })).toBeInTheDocument();
     });
   });
 });
