@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link as RouterLink } from 'react-router-dom';
+import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Avatar,
   Box,
   Button,
   Card,
@@ -36,27 +37,38 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import HistoryIcon from '@mui/icons-material/History';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import VisibilityIcon from '@mui/icons-material/Visibility';
+import WorkOutlineIcon from '@mui/icons-material/WorkOutlineOutlined';
+import EventAvailableOutlinedIcon from '@mui/icons-material/EventAvailableOutlined';
+import EmojiEventsOutlinedIcon from '@mui/icons-material/EmojiEventsOutlined';
+import HighlightOffIcon from '@mui/icons-material/HighlightOff';
 import {
   fetchAppliedApplications,
   fetchStatusHistory,
   getApplicationsCsvExportUrl,
   updateTrackingStatus,
 } from '../services/applicationService';
+import { useAppData } from '../contexts/AppDataContext';
+import StatCard from '../components/StatCard';
+import StatusBadge from '../components/StatusBadge';
+import EmptyState from '../components/EmptyState';
+import LoadingState from '../components/LoadingState';
 import {
   APPLICATION_TYPE_OPTIONS,
   NEXT_RECOMMENDED_STATUS,
   TRACKING_STATUS_OPTIONS,
-  applicationTypeColor,
   formatApplicationMethod,
   formatApplicationType,
   formatDateTime,
   formatExperience,
   formatSalary,
   formatTrackingStatus,
-  trackingStatusColor,
+  getCompanyAccentColor,
+  getCompanyInitials,
 } from '../utils/applicationFormatters';
 
 function AppliedJobsPage() {
+  const navigate = useNavigate();
+  const { refreshShellData } = useAppData();
   const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -102,13 +114,7 @@ function AppliedJobsPage() {
   }, [loadAppliedJobs]);
 
   const stats = useMemo(() => {
-    const counts = {
-      total: applications.length,
-      shortlisted: 0,
-      interviews: 0,
-      offers: 0,
-      rejected: 0,
-    };
+    const counts = { total: applications.length, shortlisted: 0, interviews: 0, offers: 0, rejected: 0 };
     applications.forEach((app) => {
       const st = app.trackingStatus || 'APPLIED';
       if (st === 'SHORTLISTED') counts.shortlisted += 1;
@@ -155,6 +161,7 @@ function AppliedJobsPage() {
         `Updated "${updated.jobTitle}" tracking status to ${formatTrackingStatus(updated.trackingStatus)}.`
       );
       await loadAppliedJobs();
+      refreshShellData();
       if (selectedApp && selectedApp.id === updated.id) {
         setSelectedApp(updated);
         const history = await fetchStatusHistory(updated.id);
@@ -179,32 +186,40 @@ function AppliedJobsPage() {
 
   return (
     <Stack spacing={3}>
-      <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <CardContent>
+      {/* Summary KPIs */}
+      <Grid container spacing={2.5}>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <StatCard title="Total Applied" value={stats.total} icon={<WorkOutlineIcon />} tone="primary" loading={loading} />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <StatCard title="Interviews" value={stats.interviews} icon={<EventAvailableOutlinedIcon />} tone="warning" loading={loading} />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <StatCard title="Selected / Offers" value={stats.offers} icon={<EmojiEventsOutlinedIcon />} tone="success" loading={loading} />
+        </Grid>
+        <Grid size={{ xs: 6, md: 3 }}>
+          <StatCard title="Rejected" value={stats.rejected} icon={<HighlightOffIcon />} tone="error" loading={loading} />
+        </Grid>
+      </Grid>
+
+      <Card>
+        <CardContent sx={{ p: 2.5 }}>
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
             spacing={2}
-            sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' } }}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' }, mb: 2 }}
           >
             <Box>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                <CheckCircleOutlineIcon color="success" />
-                <Typography variant="h6" fontWeight={600}>
-                  Applied Jobs & Application Tracking
-                </Typography>
-              </Stack>
+              <Typography variant="h5" fontWeight={700}>
+                Applied Jobs & Tracking
+              </Typography>
               <Typography variant="body2" color="text.secondary">
-                Centralized record of all successfully submitted applications (AI Agent Direct Apply,
-                Recruiter Questions, and confirmed External Website applications).
+                Verified submissions only — applications enter this view after confirmed submission.
               </Typography>
             </Box>
             <Stack direction="row" spacing={1}>
-              <Button
-                variant="outlined"
-                component={RouterLink}
-                to="/applications"
-              >
-                Pending Queues
+              <Button variant="outlined" component={RouterLink} to="/applications">
+                Approval Queue
               </Button>
               <Button
                 variant="outlined"
@@ -217,15 +232,7 @@ function AppliedJobsPage() {
             </Stack>
           </Stack>
 
-          <Stack direction="row" spacing={1} sx={{ mt: 2, flexWrap: 'wrap', gap: 1 }}>
-            <Chip label={`Total Applied: ${stats.total}`} color="primary" variant="outlined" />
-            <Chip label={`Shortlisted: ${stats.shortlisted}`} color="secondary" variant="outlined" />
-            <Chip label={`Interviews: ${stats.interviews}`} color="warning" variant="outlined" />
-            <Chip label={`Offers: ${stats.offers}`} color="success" variant="outlined" />
-            <Chip label={`Rejected: ${stats.rejected}`} color="error" variant="outlined" />
-          </Stack>
-
-          <Grid container spacing={2} sx={{ mt: 1 }}>
+          <Grid container spacing={1.5}>
             <Grid size={{ xs: 12, md: 3 }}>
               <TextField
                 label="Search company or job title"
@@ -314,42 +321,31 @@ function AppliedJobsPage() {
         </CardContent>
       </Card>
 
-      <Paper elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
+      <Card>
         {loading ? (
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 6 }}>
-            <CircularProgress size={24} />
-            <Typography color="text.secondary">Loading applied jobs...</Typography>
-          </Stack>
+          <LoadingState variant="table" rows={5} />
         ) : applications.length === 0 ? (
-          <Box sx={{ p: 6, textAlign: 'center' }}>
-            <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-              No applied jobs found
-            </Typography>
-            <Typography color="text.secondary" variant="body2" mb={2}>
-              {hasFilters
+          <EmptyState
+            icon={<CheckCircleOutlineIcon />}
+            title="No applied jobs found"
+            description={
+              hasFilters
                 ? 'Try clearing your filters to view all submitted applications.'
-                : 'Successfully submitted applications automatically move here from AI Apply Jobs and Manual Apply Jobs.'}
-            </Typography>
-            {hasFilters ? (
-              <Button variant="outlined" onClick={clearFilters}>
-                Clear Filters
-              </Button>
-            ) : (
-              <Button variant="contained" component={RouterLink} to="/applications">
-                Go to Applications Queue
-              </Button>
-            )}
-          </Box>
+                : 'Successfully submitted applications automatically move here from the Approval Queue and External Applications.'
+            }
+            actionLabel={hasFilters ? 'Clear Filters' : 'Go to Approval Queue'}
+            onAction={hasFilters ? clearFilters : () => navigate('/applications')}
+          />
         ) : (
           <TableContainer>
-            <Table size="small">
+            <Table>
               <TableHead>
                 <TableRow>
                   <TableCell>Company</TableCell>
                   <TableCell>Job Title</TableCell>
                   <TableCell>Location</TableCell>
                   <TableCell>Experience</TableCell>
-                  <TableCell>Application Type</TableCell>
+                  <TableCell>Type</TableCell>
                   <TableCell>Applied Date</TableCell>
                   <TableCell>Method</TableCell>
                   <TableCell>Tracking Status</TableCell>
@@ -361,9 +357,25 @@ function AppliedJobsPage() {
                 {applications.map((app) => (
                   <TableRow key={app.id} hover>
                     <TableCell>
-                      <Typography variant="body2" fontWeight={500}>
-                        {app.companyName}
-                      </Typography>
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                        <Avatar
+                          variant="rounded"
+                          sx={{
+                            width: 28,
+                            height: 28,
+                            borderRadius: '7px',
+                            bgcolor: getCompanyAccentColor(app.companyName),
+                            color: '#fff',
+                            fontSize: '0.7rem',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {getCompanyInitials(app.companyName)}
+                        </Avatar>
+                        <Typography variant="body2" fontWeight={500}>
+                          {app.companyName}
+                        </Typography>
+                      </Stack>
                     </TableCell>
                     <TableCell>
                       <Link
@@ -383,11 +395,9 @@ function AppliedJobsPage() {
                       {formatExperience(app.experienceMin, app.experienceMax)}
                     </TableCell>
                     <TableCell>
-                      <Chip
+                      <StatusBadge
+                        status={app.applicationType || 'DIRECT_APPLY'}
                         label={formatApplicationType(app.applicationType)}
-                        color={applicationTypeColor(app.applicationType)}
-                        size="small"
-                        variant="outlined"
                       />
                     </TableCell>
                     <TableCell sx={{ whiteSpace: 'nowrap' }}>
@@ -402,10 +412,9 @@ function AppliedJobsPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      <Chip
+                      <StatusBadge
+                        status={app.trackingStatus || 'APPLIED'}
                         label={formatTrackingStatus(app.trackingStatus)}
-                        color={trackingStatusColor(app.trackingStatus)}
-                        size="small"
                       />
                     </TableCell>
                     <TableCell>
@@ -450,40 +459,42 @@ function AppliedJobsPage() {
             </Table>
           </TableContainer>
         )}
-      </Paper>
+      </Card>
 
-      {/* Applied Job Details Dialog */}
+      {/* Details Dialog */}
       <Dialog open={Boolean(selectedApp)} onClose={() => setSelectedApp(null)} maxWidth="md" fullWidth>
         {selectedApp && (
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   {selectedApp.jobTitle}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {selectedApp.companyName} &bull; {selectedApp.location || 'Location not specified'}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setSelectedApp(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setSelectedApp(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
               <Stack spacing={2.5}>
-                <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', gap: 1, alignItems: 'center' }}>
-                  <Chip
+                <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+                  <StatusBadge
+                    size="medium"
+                    status={selectedApp.trackingStatus || 'APPLIED'}
                     label={formatTrackingStatus(selectedApp.trackingStatus)}
-                    color={trackingStatusColor(selectedApp.trackingStatus)}
                   />
-                  <Chip
+                  <StatusBadge
+                    size="medium"
+                    status={selectedApp.applicationType || 'DIRECT_APPLY'}
                     label={formatApplicationType(selectedApp.applicationType)}
-                    color={applicationTypeColor(selectedApp.applicationType)}
-                    variant="outlined"
                   />
                   <Chip
                     label={`Method: ${formatApplicationMethod(selectedApp.applicationMethod)}`}
                     variant="outlined"
+                    size="small"
                   />
                   <Button
                     size="small"
@@ -498,31 +509,31 @@ function AppliedJobsPage() {
                 <Grid container spacing={2}>
                   <Grid size={{ xs: 6, sm: 3 }}>
                     <Typography variant="caption" color="text.secondary">Experience</Typography>
-                    <Typography variant="body2" fontWeight={500}>
+                    <Typography variant="body2" fontWeight={600}>
                       {formatExperience(selectedApp.experienceMin, selectedApp.experienceMax)}
                     </Typography>
                   </Grid>
                   <Grid size={{ xs: 6, sm: 3 }}>
                     <Typography variant="caption" color="text.secondary">Salary</Typography>
-                    <Typography variant="body2" fontWeight={500}>
+                    <Typography variant="body2" fontWeight={600}>
                       {formatSalary(selectedApp.salaryMin, selectedApp.salaryMax)}
                     </Typography>
                   </Grid>
                   <Grid size={{ xs: 6, sm: 3 }}>
                     <Typography variant="caption" color="text.secondary">Applied Date</Typography>
-                    <Typography variant="body2" fontWeight={500}>
+                    <Typography variant="body2" fontWeight={600}>
                       {formatDateTime(selectedApp.appliedAt)}
                     </Typography>
                   </Grid>
                   <Grid size={{ xs: 6, sm: 3 }}>
                     <Typography variant="caption" color="text.secondary">Reference ID</Typography>
-                    <Typography variant="body2" fontWeight={500} sx={{ wordBreak: 'break-word' }}>
+                    <Typography variant="body2" fontWeight={600} sx={{ wordBreak: 'break-word' }}>
                       {selectedApp.submissionReference || 'Confirmed'}
                     </Typography>
                   </Grid>
                 </Grid>
 
-                <Stack direction="row" spacing={2} sx={{ flexWrap: 'wrap' }}>
+                <Stack direction="row" spacing={1.5} sx={{ flexWrap: 'wrap' }}>
                   {selectedApp.jobUrl && (
                     <Button
                       size="small"
@@ -532,7 +543,7 @@ function AppliedJobsPage() {
                       rel="noopener noreferrer"
                       endIcon={<OpenInNewIcon fontSize="small" />}
                     >
-                      Original Naukri Job URL
+                      Original Job URL
                     </Button>
                   )}
                   {selectedApp.companyCareerUrl && (
@@ -608,10 +619,9 @@ function AppliedJobsPage() {
                                 {entry.previousStatus ? formatTrackingStatus(entry.previousStatus) : '—'}
                               </TableCell>
                               <TableCell>
-                                <Chip
+                                <StatusBadge
+                                  status={entry.newStatus}
                                   label={formatTrackingStatus(entry.newStatus)}
-                                  color={trackingStatusColor(entry.newStatus)}
-                                  size="small"
                                 />
                               </TableCell>
                               <TableCell>{entry.updatedBy}</TableCell>
@@ -625,7 +635,7 @@ function AppliedJobsPage() {
                 </Box>
               </Stack>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button variant="contained" onClick={() => setSelectedApp(null)}>
                 Close
               </Button>
@@ -634,21 +644,21 @@ function AppliedJobsPage() {
         )}
       </Dialog>
 
-      {/* Update Tracking Status Dialog */}
+      {/* Update Status Dialog */}
       <Dialog open={Boolean(updateTarget)} onClose={() => setUpdateTarget(null)} maxWidth="sm" fullWidth>
         {updateTarget && (
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   Update Tracking Status
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {updateTarget.jobTitle} — {updateTarget.companyName}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setUpdateTarget(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setUpdateTarget(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
@@ -686,13 +696,11 @@ function AppliedJobsPage() {
                 />
               </Stack>
             </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setUpdateTarget(null)}>Cancel</Button>
-              <Button
-                variant="contained"
-                disabled={updating}
-                onClick={handleUpdateStatus}
-              >
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+              <Button variant="outlined" onClick={() => setUpdateTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="contained" disabled={updating} onClick={handleUpdateStatus}>
                 {updating ? 'Saving...' : 'Save Status Update'}
               </Button>
             </DialogActions>

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
+  Avatar,
   Box,
   Button,
   Card,
@@ -31,6 +32,8 @@ import {
   TextField,
   Tooltip,
   Typography,
+  alpha,
+  useTheme,
 } from '@mui/material';
 import AssignmentTurnedInOutlinedIcon from '@mui/icons-material/AssignmentTurnedInOutlined';
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlined';
@@ -58,16 +61,25 @@ import {
 } from '../services/applicationService';
 import { fetchJobs } from '../services/jobService';
 import { fetchResumes } from '../services/resumeService';
+import { useAppData } from '../contexts/AppDataContext';
+import StatusBadge from '../components/StatusBadge';
+import MatchScoreIndicator from '../components/MatchScoreIndicator';
+import EmptyState from '../components/EmptyState';
+import LoadingState from '../components/LoadingState';
 import {
   APPLICATION_TYPE_OPTIONS,
-  applicationTypeColor,
   formatApplicationType,
+  getCompanyAccentColor,
+  getCompanyInitials,
 } from '../utils/applicationFormatters';
 
 function ApplicationsPage() {
+  const theme = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
+  const { refreshShellData } = useAppData();
   const openedFromNavRef = useRef(null);
+
   const [applications, setApplications] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [resumes, setResumes] = useState([]);
@@ -120,7 +132,11 @@ function ApplicationsPage() {
       if (['full name', 'email', 'phone', 'resume file'].includes(lower)) {
         return { fieldName, source: 'RESUME', description: 'Missing in your uploaded resume.' };
       }
-      if (['notice period', 'current ctc', 'expected ctc', 'preferred location', 'experience range (yrs)'].includes(lower)) {
+      if (
+        ['notice period', 'current ctc', 'expected ctc', 'preferred location', 'experience range (yrs)'].includes(
+          lower
+        )
+      ) {
         return { fieldName, source: 'NAUKRI_PROFILE', description: 'Missing from your candidate / Naukri profile.' };
       }
       if (lower === 'job url') {
@@ -144,7 +160,6 @@ function ApplicationsPage() {
     return 'info';
   };
 
-  // Cleanly separate non-applied jobs into AI Apply vs Manual Apply; APPLIED jobs live on /applied-jobs
   const appliedCount = applications.filter((a) => a.applicationStatus === 'APPLIED').length;
   const aiQueueApps = applications.filter(
     (a) => a.applicationStatus !== 'APPLIED' && a.applicationType !== 'EXTERNAL_WEBSITE'
@@ -160,7 +175,6 @@ function ApplicationsPage() {
     (a) => a.applicationStatus === 'APPROVED' && (a.companyCareerUrl || a.jobUrl)
   );
 
-  // Collect all unique missing fields across all pending applications so user fills them ONCE
   const uniquePendingMissingMap = new Map();
   pendingApps.forEach((app) => {
     getMissingDetails(app).forEach((detail) => {
@@ -181,7 +195,6 @@ function ApplicationsPage() {
     return matchesStatus && matchesSearch;
   });
 
-  // Allow selecting both PENDING_APPROVAL and APPROVED rows (only APPLIED/REJECTED rows are locked)
   const isSelectable = (app) =>
     app.applicationStatus === 'PENDING_APPROVAL' || app.applicationStatus === 'APPROVED';
 
@@ -208,6 +221,65 @@ function ApplicationsPage() {
       prev.includes(appId) ? prev.filter((id) => id !== appId) : [...prev, appId]
     );
   };
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [appsData, jobsData, resumesData] = await Promise.all([
+        fetchApplications(),
+        fetchJobs(),
+        fetchResumes(),
+      ]);
+      setApplications(Array.isArray(appsData) ? appsData : []);
+      setJobs(Array.isArray(jobsData) ? jobsData : []);
+      setResumes(Array.isArray(resumesData) ? resumesData : []);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to load applications.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const openApplicationPreview = useCallback(async (app) => {
+    setSelectedApp(app);
+    setActionError(null);
+    setReasonNote('');
+    setSubmissionRef('');
+    setMissingAnswers({});
+    setEditAppType(app.applicationType || 'DIRECT_APPLY');
+    setEditCareerUrl(app.companyCareerUrl || '');
+    try {
+      const logs = await fetchAuditLogs(app.id);
+      setAuditLogs(Array.isArray(logs) ? logs : []);
+    } catch {
+      setAuditLogs([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    const targetId = location.state?.openApplicationId;
+    if (!targetId || loading || openedFromNavRef.current === targetId) return;
+
+    const targetApp =
+      applications.find((a) => a.id === targetId) ||
+      (location.state?.preparedApplication?.id === targetId
+        ? location.state.preparedApplication
+        : null);
+
+    if (targetApp) {
+      openedFromNavRef.current = targetId;
+      openApplicationPreview(targetApp);
+      setInfoMessage(
+        `Prepared "${targetApp.jobTitle}" (v${targetApp.applicationVersion}). Review the details below and explicitly Approve or Reject — nothing is submitted until you approve.`
+      );
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [applications, loading, location.pathname, location.state, navigate, openApplicationPreview]);
 
   const handleBulkFillMissing = async () => {
     const payload = {};
@@ -253,6 +325,7 @@ function ApplicationsPage() {
         `Approved ${result.succeededCount} application(s) (${result.skippedCount} skipped). Select approved jobs to open their Naukri links and complete submission.`
       );
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Batch approval failed.');
     } finally {
@@ -264,18 +337,14 @@ function ApplicationsPage() {
     const list = selectedApprovedWithUrl.length > 0 ? selectedApprovedWithUrl : approvedAppsWithUrl;
     list.forEach((app) => {
       const targetUrl = app.companyCareerUrl || app.jobUrl;
-      if (targetUrl) {
-        window.open(targetUrl, '_blank', 'noopener,noreferrer');
-      }
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
     });
   };
 
   const handleOpenAllApprovedLinks = () => {
     approvedAppsWithUrl.forEach((app) => {
       const targetUrl = app.companyCareerUrl || app.jobUrl;
-      if (targetUrl) {
-        window.open(targetUrl, '_blank', 'noopener,noreferrer');
-      }
+      if (targetUrl) window.open(targetUrl, '_blank', 'noopener,noreferrer');
     });
   };
 
@@ -287,6 +356,7 @@ function ApplicationsPage() {
       const result = await applyAllApproved();
       setApplyAllResult(result);
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Apply All failed.');
     } finally {
@@ -318,10 +388,9 @@ function ApplicationsPage() {
         notes: manualNotes.trim() || undefined,
       });
       setManualConfirmTarget(null);
-      setInfoMessage(
-        `"${updated.jobTitle}" moved to Applied Jobs with tracking status APPLIED.`
-      );
+      setInfoMessage(`"${updated.jobTitle}" moved to Applied Jobs with tracking status APPLIED.`);
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setManualConfirmError(
         err.response?.data?.message || err.message || 'Could not confirm manual submission.'
@@ -346,6 +415,7 @@ function ApplicationsPage() {
       );
       setAuditLogs(await fetchAuditLogs(updated.id));
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setActionError(err.response?.data?.message || err.message || 'Failed to update application type.');
     } finally {
@@ -360,9 +430,7 @@ function ApplicationsPage() {
     try {
       const mergedAnswers = { ...(selectedApp.preparedFields || {}) };
       Object.entries(missingAnswers).forEach(([key, value]) => {
-        if (value && value.trim()) {
-          mergedAnswers[key] = value.trim();
-        }
+        if (value && value.trim()) mergedAnswers[key] = value.trim();
       });
 
       const knownFixedKeys = new Set([
@@ -402,22 +470,6 @@ function ApplicationsPage() {
     }
   };
 
-  const openApplicationPreview = useCallback(async (app) => {
-    setSelectedApp(app);
-    setActionError(null);
-    setReasonNote('');
-    setSubmissionRef('');
-    setMissingAnswers({});
-    setEditAppType(app.applicationType || 'DIRECT_APPLY');
-    setEditCareerUrl(app.companyCareerUrl || '');
-    try {
-      const logs = await fetchAuditLogs(app.id);
-      setAuditLogs(Array.isArray(logs) ? logs : []);
-    } catch {
-      setAuditLogs([]);
-    }
-  }, []);
-
   const handleApprove = async () => {
     if (!selectedApp) return;
     setActionBusy(true);
@@ -432,6 +484,7 @@ function ApplicationsPage() {
       setInfoMessage(`Explicitly approved v${updated.applicationVersion} for "${updated.jobTitle}".`);
       setAuditLogs(await fetchAuditLogs(updated.id));
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setActionError(err.response?.data?.message || err.message || 'Approval failed.');
     } finally {
@@ -453,6 +506,7 @@ function ApplicationsPage() {
       setInfoMessage(`Rejected v${updated.applicationVersion} for "${updated.jobTitle}".`);
       setAuditLogs(await fetchAuditLogs(updated.id));
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setActionError(err.response?.data?.message || err.message || 'Rejection failed.');
     } finally {
@@ -476,6 +530,7 @@ function ApplicationsPage() {
       );
       setAuditLogs(await fetchAuditLogs(updated.id));
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setActionError(err.response?.data?.message || err.message || 'Submission blocked.');
       try {
@@ -487,49 +542,6 @@ function ApplicationsPage() {
       setActionBusy(false);
     }
   };
-
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [appsData, jobsData, resumesData] = await Promise.all([
-        fetchApplications(),
-        fetchJobs(),
-        fetchResumes(),
-      ]);
-      setApplications(Array.isArray(appsData) ? appsData : []);
-      setJobs(Array.isArray(jobsData) ? jobsData : []);
-      setResumes(Array.isArray(resumesData) ? resumesData : []);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to load applications.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  useEffect(() => {
-    const targetId = location.state?.openApplicationId;
-    if (!targetId || loading || openedFromNavRef.current === targetId) return;
-
-    const targetApp =
-      applications.find((a) => a.id === targetId) ||
-      (location.state?.preparedApplication?.id === targetId
-        ? location.state.preparedApplication
-        : null);
-
-    if (targetApp) {
-      openedFromNavRef.current = targetId;
-      openApplicationPreview(targetApp);
-      setInfoMessage(
-        `Prepared "${targetApp.jobTitle}" (v${targetApp.applicationVersion}). Review the details below and explicitly Approve or Reject — nothing is submitted until you approve.`
-      );
-      navigate(location.pathname, { replace: true, state: null });
-    }
-  }, [applications, loading, location.pathname, location.state, navigate, openApplicationPreview]);
 
   const handlePrepareSubmit = async (event) => {
     event.preventDefault();
@@ -559,6 +571,7 @@ function ApplicationsPage() {
         `Prepared application v${prepared.applicationVersion} for "${prepared.jobTitle}" (PENDING_APPROVAL — NOT submitted).`
       );
       await loadAll();
+      refreshShellData();
     } catch (err) {
       setPrepareError(err.response?.data?.message || err.message || 'Failed to prepare application.');
     } finally {
@@ -566,35 +579,25 @@ function ApplicationsPage() {
     }
   };
 
-  const statusColor = (status) => {
-    if (status === 'APPLIED' || status === 'APPROVED') return 'success';
-    if (status === 'PENDING_APPROVAL') return 'warning';
-    if (status === 'REJECTED' || status === 'FAILED') return 'error';
-    return 'default';
-  };
-
   return (
     <Stack spacing={3}>
-      <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <CardContent>
+      <Card>
+        <CardContent sx={{ p: 2.5 }}>
           <Stack
-            direction={{ xs: 'column', sm: 'row' }}
+            direction={{ xs: 'column', lg: 'row' }}
             spacing={2}
-            sx={{
-              justifyContent: 'space-between',
-              alignItems: { xs: 'flex-start', sm: 'center' },
-            }}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', lg: 'center' } }}
           >
             <Box>
-              <Typography variant="h6" fontWeight={600}>
-                Application Preparation & Review Queue
+              <Typography variant="h5" fontWeight={700}>
+                Approval Queue & Application Review
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Prepares application previews from verified profile and resume data, flags missing
-                fields, and waits for explicit human approval. Applications are never submitted here.
+                Preparing an application never approves or submits it. Review generated fields and
+                explicitly confirm each version before submission.
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Button
                 variant="outlined"
                 color="success"
@@ -625,7 +628,7 @@ function ApplicationsPage() {
             </Stack>
           </Stack>
 
-          <Box sx={{ borderBottom: 1, borderColor: 'divider', mt: 2 }}>
+          <Box sx={{ borderBottom: 1, borderColor: 'divider', mt: 2.5 }}>
             <Tabs
               value={activeTab}
               onChange={(_, val) => {
@@ -634,18 +637,12 @@ function ApplicationsPage() {
                 setStatusFilter('');
               }}
             >
-              <Tab
-                value="AI_APPLY"
-                label={`AI Apply Jobs (${aiQueueApps.length})`}
-              />
-              <Tab
-                value="MANUAL_APPLY"
-                label={`Manual Apply Jobs (${manualQueueApps.length})`}
-              />
+              <Tab value="AI_APPLY" label={`AI Apply Jobs (${aiQueueApps.length})`} />
+              <Tab value="MANUAL_APPLY" label={`Manual Apply Jobs (${manualQueueApps.length})`} />
             </Tabs>
           </Box>
 
-          <Grid container spacing={2} sx={{ mt: 1 }}>
+          <Grid container spacing={2} sx={{ mt: 1.5 }}>
             <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
                 label="Search company or job title"
@@ -679,8 +676,8 @@ function ApplicationsPage() {
               AI job(s) &bull; Applied: {applyAllResult.appliedCount} &bull; Needs attention:{' '}
               {applyAllResult.needsAttentionCount} &bull; Failed: {applyAllResult.failedCount} &bull;
               Skipped external (Manual Apply): {applyAllResult.skippedExternalCount} &bull; Skipped
-              already applied: {applyAllResult.skippedAlreadyAppliedCount}.
-              Only verified submissions move to Applied Jobs.
+              already applied: {applyAllResult.skippedAlreadyAppliedCount}. Only verified
+              submissions move to Applied Jobs.
             </Alert>
           )}
 
@@ -699,15 +696,20 @@ function ApplicationsPage() {
 
       {uniquePendingMissing.length > 0 && (
         <Paper
-          elevation={0}
-          sx={{ p: 2.5, border: '1px solid', borderColor: 'warning.main', bgcolor: 'rgba(237, 108, 2, 0.04)' }}
+          sx={{
+            p: 2.5,
+            border: '1px solid',
+            borderColor: 'warning.main',
+            borderRadius: '14px',
+            bgcolor: alpha(theme.palette.warning.main, 0.05),
+          }}
         >
-          <Typography variant="subtitle1" fontWeight={600} gutterBottom>
+          <Typography variant="subtitle1" fontWeight={700} gutterBottom>
             Fill Missing Details Once for All Pending Jobs ({uniquePendingMissing.length} field(s))
           </Typography>
           <Typography variant="body2" color="text.secondary" mb={2}>
-            Saved permanently to your profile in MySQL and automatically applied across all pending
-            and future job openings.
+            Saved permanently to your profile and automatically applied across all pending and
+            future job openings.
           </Typography>
           <Grid container spacing={2} sx={{ alignItems: 'center' }}>
             {uniquePendingMissing.map((detail) => (
@@ -757,28 +759,42 @@ function ApplicationsPage() {
             </Button>
           }
         >
-          <strong>{approvedAppsWithUrl.length} approved job(s) ready.</strong> Because blind
-          automated submission is blocked to protect your Naukri account from CAPTCHAs/bans, open
-          each approved link to apply in your logged-in browser, then record your confirmation ID.
+          <strong>{approvedAppsWithUrl.length} approved job(s) ready.</strong> Open each approved
+          link to apply in your logged-in browser, then record your confirmation ID to move it to
+          Applied Jobs.
         </Alert>
       )}
 
-      <Paper elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <Box sx={{ p: 2.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+      <Card>
+        <Box
+          sx={{
+            px: 2.5,
+            py: 2,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 1.5,
+          }}
+        >
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <AssignmentTurnedInOutlinedIcon color="primary" />
-            <Typography variant="h6" fontWeight={600}>
+            <AssignmentTurnedInOutlinedIcon color="primary" fontSize="small" />
+            <Typography variant="h6" fontWeight={700}>
               {activeTab === 'MANUAL_APPLY'
                 ? `Manual Apply Jobs (${filteredApplications.length})`
                 : `AI Apply Jobs (${filteredApplications.length})`}
             </Typography>
           </Stack>
-          <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+
+          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
             {activeTab === 'AI_APPLY' && approvedAiApps.length > 0 && (
               <Button
                 variant="outlined"
                 color="primary"
-                startIcon={applyingAll ? <CircularProgress size={16} color="inherit" /> : <RocketLaunchIcon />}
+                size="small"
+                startIcon={
+                  applyingAll ? <CircularProgress size={14} color="inherit" /> : <RocketLaunchIcon />
+                }
                 disabled={applyingAll}
                 onClick={handleApplyAll}
               >
@@ -789,6 +805,7 @@ function ApplicationsPage() {
               <Button
                 variant="outlined"
                 color="success"
+                size="small"
                 startIcon={<OpenInNewIcon />}
                 onClick={handleOpenSelectedApprovedLinks}
               >
@@ -799,11 +816,20 @@ function ApplicationsPage() {
               <Button
                 variant="contained"
                 color="success"
-                startIcon={batchApproving ? <CircularProgress size={16} color="inherit" /> : <CheckCircleOutlineIcon />}
+                size="small"
+                startIcon={
+                  batchApproving ? (
+                    <CircularProgress size={14} color="inherit" />
+                  ) : (
+                    <CheckCircleOutlineIcon />
+                  )
+                }
                 disabled={batchApproving || selectedPendingApps.length === 0}
                 onClick={handleBatchApprove}
               >
-                {batchApproving ? 'Approving...' : `Approve Selected (${selectedPendingApps.length})`}
+                {batchApproving
+                  ? 'Approving...'
+                  : `Approve Selected (${selectedPendingApps.length})`}
               </Button>
             )}
           </Stack>
@@ -811,17 +837,18 @@ function ApplicationsPage() {
         <Divider />
 
         {loading ? (
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 5 }}>
-            <CircularProgress size={24} />
-            <Typography color="text.secondary">Loading applications...</Typography>
-          </Stack>
+          <LoadingState variant="table" rows={5} />
         ) : filteredApplications.length === 0 ? (
-          <Box sx={{ p: 5, textAlign: 'center' }}>
-            <Typography color="text.secondary">
-              No matching applications. Click &ldquo;Prepare Application&rdquo; to generate a
-              review preview without submitting.
-            </Typography>
-          </Box>
+          <EmptyState
+            icon={<AssignmentTurnedInOutlinedIcon />}
+            title="No applications in queue"
+            description="Prepare an application draft from Job Discovery or AI Match Analysis to review it here before approval."
+            actionLabel="Prepare Application"
+            onAction={() => {
+              setPrepareError(null);
+              setPrepareOpen(true);
+            }}
+          />
         ) : (
           <TableContainer>
             <Table>
@@ -875,14 +902,27 @@ function ApplicationsPage() {
                         {app.jobTitle}
                       </Typography>
                     </TableCell>
-                    <TableCell>{app.companyName}</TableCell>
                     <TableCell>
-                      <Chip
-                        label={formatApplicationType(app.applicationType)}
-                        size="small"
-                        color={applicationTypeColor(app.applicationType)}
-                        variant="outlined"
-                      />
+                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+                        <Avatar
+                          variant="rounded"
+                          sx={{
+                            width: 26,
+                            height: 26,
+                            borderRadius: '6px',
+                            bgcolor: getCompanyAccentColor(app.companyName),
+                            color: '#fff',
+                            fontSize: '0.68rem',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {getCompanyInitials(app.companyName)}
+                        </Avatar>
+                        <Typography variant="body2">{app.companyName}</Typography>
+                      </Stack>
+                    </TableCell>
+                    <TableCell>
+                      <StatusBadge status={app.applicationType || 'DIRECT_APPLY'} />
                     </TableCell>
                     <TableCell>
                       <Typography variant="body2">{app.resumeFileName}</Typography>
@@ -890,7 +930,9 @@ function ApplicationsPage() {
                         {app.resumeIsOriginal ? 'Original' : 'Customized'}
                       </Typography>
                     </TableCell>
-                    <TableCell>{app.matchScore != null ? `${app.matchScore}%` : '—'}</TableCell>
+                    <TableCell>
+                      <MatchScoreIndicator score={app.matchScore} />
+                    </TableCell>
                     <TableCell>
                       <Chip label={`v${app.applicationVersion}`} size="small" variant="outlined" />
                     </TableCell>
@@ -901,13 +943,17 @@ function ApplicationsPage() {
                           placement="top"
                           title={
                             <Box sx={{ p: 0.5, maxWidth: 280 }}>
-                              <Typography variant="caption" sx={{ fontWeight: 700, display: 'block', mb: 0.5 }}>
+                              <Typography
+                                variant="caption"
+                                sx={{ fontWeight: 700, display: 'block', mb: 0.5 }}
+                              >
                                 Missing Fields (click to add):
                               </Typography>
                               <Stack component="ul" spacing={0.5} sx={{ m: 0, pl: 2 }}>
                                 {getMissingDetails(app).map((detail) => (
                                   <Typography component="li" variant="caption" key={detail.fieldName}>
-                                    <strong>{detail.fieldName}</strong> — {formatSourceLabel(detail.source)}
+                                    <strong>{detail.fieldName}</strong> —{' '}
+                                    {formatSourceLabel(detail.source)}
                                   </Typography>
                                 ))}
                               </Stack>
@@ -924,15 +970,11 @@ function ApplicationsPage() {
                           />
                         </Tooltip>
                       ) : (
-                        <Chip label="Complete" size="small" color="success" variant="outlined" />
+                        <StatusBadge status="COMPLETED" label="Complete" />
                       )}
                     </TableCell>
                     <TableCell>
-                      <Chip
-                        label={app.applicationStatus}
-                        size="small"
-                        color={statusColor(app.applicationStatus)}
-                      />
+                      <StatusBadge status={app.applicationStatus} label={app.applicationStatus} />
                     </TableCell>
                     <TableCell>
                       {activeTab === 'MANUAL_APPLY' ? (
@@ -981,19 +1023,15 @@ function ApplicationsPage() {
                             </Button>
                           </Tooltip>
                         ) : (
-                          <Tooltip title="Missing job URL — open Preview to add it before applying">
-                            <span>
-                              <Button
-                                variant="outlined"
-                                color="success"
-                                size="small"
-                                disabled
-                                sx={{ whiteSpace: 'nowrap' }}
-                              >
-                                Apply Job
-                              </Button>
-                            </span>
-                          </Tooltip>
+                          <Button
+                            variant="outlined"
+                            color="success"
+                            size="small"
+                            disabled
+                            sx={{ whiteSpace: 'nowrap' }}
+                          >
+                            Apply Job
+                          </Button>
                         )
                       ) : (
                         <Typography variant="body2" color="text.secondary">
@@ -1018,24 +1056,24 @@ function ApplicationsPage() {
             </Table>
           </TableContainer>
         )}
-      </Paper>
+      </Card>
 
       {/* Prepare Dialog */}
       <Dialog open={prepareOpen} onClose={() => setPrepareOpen(false)} maxWidth="sm" fullWidth>
         <Box component="form" onSubmit={handlePrepareSubmit}>
           <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" fontWeight={700}>
               Prepare Application Draft
             </Typography>
-            <IconButton onClick={() => setPrepareOpen(false)} aria-label="Close">
-              <CloseIcon />
+            <IconButton onClick={() => setPrepareOpen(false)} aria-label="Close" size="small">
+              <CloseIcon fontSize="small" />
             </IconButton>
           </DialogTitle>
           <DialogContent dividers>
             <Stack spacing={2}>
               <Alert severity="info">
                 Preparing creates a reviewable preview in <strong>PENDING_APPROVAL</strong> status.
-                Nothing is submitted.
+                Nothing is approved or submitted automatically.
               </Alert>
               {prepareError && <Alert severity="error">{prepareError}</Alert>}
               <TextField
@@ -1089,8 +1127,10 @@ function ApplicationsPage() {
               />
             </Stack>
           </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setPrepareOpen(false)}>Cancel</Button>
+          <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+            <Button variant="outlined" onClick={() => setPrepareOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="contained" disabled={preparing || !jobId}>
               {preparing ? 'Preparing...' : 'Prepare Preview'}
             </Button>
@@ -1104,15 +1144,15 @@ function ApplicationsPage() {
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   {selectedApp.jobTitle} (v{selectedApp.applicationVersion})
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {selectedApp.companyName} &bull; Mode: {selectedApp.preparationMode}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setSelectedApp(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setSelectedApp(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
@@ -1124,14 +1164,19 @@ function ApplicationsPage() {
               {selectedApp.missingFields?.length > 0 && (
                 <Paper
                   variant="outlined"
-                  sx={{ p: 2, mb: 2.5, borderColor: 'warning.main', bgcolor: 'rgba(237, 108, 2, 0.04)' }}
+                  sx={{
+                    p: 2,
+                    mb: 2.5,
+                    borderColor: 'warning.main',
+                    bgcolor: alpha(theme.palette.warning.main, 0.05),
+                  }}
                 >
                   <Typography variant="subtitle2" fontWeight={600} gutterBottom>
                     Missing Details — Add Before Approving
                   </Typography>
                   <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1.5 }}>
-                    Each field shows whether it comes from your resume, your Naukri/candidate profile,
-                    the job listing, or a recruiter screening question.
+                    Each field shows whether it comes from your resume, your profile, the job
+                    listing, or a recruiter screening question.
                   </Typography>
                   <Stack spacing={1.5}>
                     {getMissingDetails(selectedApp).map((detail) => (
@@ -1185,6 +1230,7 @@ function ApplicationsPage() {
                   </Stack>
                 </Paper>
               )}
+
               {selectedApp.applicationStatus !== 'APPLIED' && (
                 <Paper variant="outlined" sx={{ p: 2, mb: 2.5, bgcolor: 'background.default' }}>
                   <Typography variant="subtitle2" fontWeight={600} gutterBottom>
@@ -1241,7 +1287,7 @@ function ApplicationsPage() {
                       <Typography variant="caption" color="text.secondary">
                         {label}
                       </Typography>
-                      <Typography variant="body2" fontWeight={500} sx={{ wordBreak: 'break-word' }}>
+                      <Typography variant="body2" fontWeight={600} sx={{ wordBreak: 'break-word' }}>
                         {value}
                       </Typography>
                     </Paper>
@@ -1356,7 +1402,7 @@ function ApplicationsPage() {
                 </Stack>
               )}
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button variant="contained" onClick={() => setSelectedApp(null)}>
                 Close
               </Button>
@@ -1365,7 +1411,7 @@ function ApplicationsPage() {
         )}
       </Dialog>
 
-      {/* Explicit Manual Submission Confirmation Dialog */}
+      {/* Manual Submission Confirmation Dialog */}
       <Dialog
         open={Boolean(manualConfirmTarget)}
         onClose={() => setManualConfirmTarget(null)}
@@ -1376,15 +1422,15 @@ function ApplicationsPage() {
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   Confirm Manual Application Submission
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {manualConfirmTarget.jobTitle} — {manualConfirmTarget.companyName}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setManualConfirmTarget(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setManualConfirmTarget(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
@@ -1429,8 +1475,10 @@ function ApplicationsPage() {
                 />
               </Stack>
             </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setManualConfirmTarget(null)}>Cancel</Button>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+              <Button variant="outlined" onClick={() => setManualConfirmTarget(null)}>
+                Cancel
+              </Button>
               <Button
                 variant="contained"
                 color="success"

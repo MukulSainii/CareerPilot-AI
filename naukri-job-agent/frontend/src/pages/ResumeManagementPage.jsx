@@ -26,6 +26,8 @@ import {
   TextField,
   Tooltip,
   Typography,
+  alpha,
+  useTheme,
 } from '@mui/material';
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh';
 import CloudUploadIcon from '@mui/icons-material/CloudUpload';
@@ -33,6 +35,7 @@ import DescriptionIcon from '@mui/icons-material/Description';
 import DownloadIcon from '@mui/icons-material/Download';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import CloseIcon from '@mui/icons-material/Close';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlined';
 import {
   customizeResume,
   fetchResumes,
@@ -40,11 +43,17 @@ import {
   uploadResume,
 } from '../services/resumeService';
 import { fetchJobs } from '../services/jobService';
+import { useAppData } from '../contexts/AppDataContext';
+import EmptyState from '../components/EmptyState';
+import LoadingState from '../components/LoadingState';
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.docx'];
 const MAX_SIZE_BYTES = 5 * 1024 * 1024;
 
 function ResumeManagementPage() {
+  const theme = useTheme();
+  const { refreshShellData } = useAppData();
+
   const [resumes, setResumes] = useState([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -59,6 +68,23 @@ function ResumeManagementPage() {
   const [customizeError, setCustomizeError] = useState(null);
   const [comparison, setComparison] = useState(null);
   const fileInputRef = useRef(null);
+
+  const loadResumes = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchResumes();
+      setResumes(Array.isArray(data) ? data : []);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to load resumes.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadResumes();
+  }, [loadResumes]);
 
   const openCustomizeDialog = async (resume) => {
     setCustomizeSource(resume);
@@ -89,29 +115,13 @@ function ResumeManagementPage() {
       setComparison(result);
       setSuccessMessage(result.comparisonSummary);
       await loadResumes();
+      refreshShellData();
     } catch (err) {
       setCustomizeError(err.response?.data?.message || err.message || 'Resume customization failed.');
     } finally {
       setCustomizing(false);
     }
   };
-
-  const loadResumes = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchResumes();
-      setResumes(Array.isArray(data) ? data : []);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to load resumes.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadResumes();
-  }, [loadResumes]);
 
   const validateFile = (file) => {
     if (!file) return 'Please select a file.';
@@ -144,6 +154,7 @@ function ResumeManagementPage() {
         `Uploaded "${uploaded.originalFileName}" (v${uploaded.versionNumber}) and extracted resume details.`
       );
       await loadResumes();
+      refreshShellData();
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Resume upload failed.');
     } finally {
@@ -174,23 +185,21 @@ function ResumeManagementPage() {
 
   return (
     <Stack spacing={3}>
-      <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <CardContent>
+      {/* Upload Card */}
+      <Card>
+        <CardContent sx={{ p: 2.5 }}>
           <Stack
             direction={{ xs: 'column', sm: 'row' }}
             spacing={2}
-            sx={{
-              justifyContent: 'space-between',
-              alignItems: { xs: 'flex-start', sm: 'center' },
-            }}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' } }}
           >
             <Box>
-              <Typography variant="h6" fontWeight={600}>
-                Upload Original Resume
+              <Typography variant="h5" fontWeight={700}>
+                Resume Management
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Supports PDF and DOCX (max 5 MB). Original files are preserved unmodified with
-                automatic version numbering. Missing information is never invented.
+                Upload PDF or DOCX resumes (max 5 MB). Uploading a new file creates a versioned
+                original while preserving older versions used in past applications.
               </Typography>
             </Box>
 
@@ -216,6 +225,33 @@ function ResumeManagementPage() {
             </Box>
           </Stack>
 
+          <Box
+            onClick={() => !uploading && fileInputRef.current?.click()}
+            sx={{
+              mt: 2.5,
+              p: 3,
+              border: '2px dashed',
+              borderColor: alpha(theme.palette.primary.main, 0.35),
+              borderRadius: '12px',
+              bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.08 : 0.03),
+              textAlign: 'center',
+              cursor: uploading ? 'default' : 'pointer',
+              transition: 'border-color 0.15s ease, background-color 0.15s ease',
+              '&:hover': {
+                borderColor: theme.palette.primary.main,
+                bgcolor: alpha(theme.palette.primary.main, 0.08),
+              },
+            }}
+          >
+            <CloudUploadIcon sx={{ fontSize: 32, color: 'primary.main', mb: 0.75 }} />
+            <Typography variant="subtitle2" fontWeight={600}>
+              Click to upload or replace your resume
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              PDF or DOCX up to 5 MB &bull; Skills, contact info, and experience are extracted automatically
+            </Typography>
+          </Box>
+
           {error && (
             <Alert severity="error" sx={{ mt: 2 }} onClose={() => setError(null)}>
               {error}
@@ -229,29 +265,31 @@ function ResumeManagementPage() {
         </CardContent>
       </Card>
 
-      <Paper elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <Box sx={{ p: 2.5, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {/* Resumes Table */}
+      <Card>
+        <Box sx={{ px: 2.5, py: 2, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <DescriptionIcon color="primary" />
-            <Typography variant="h6" fontWeight={600}>
+            <DescriptionIcon color="primary" fontSize="small" />
+            <Typography variant="h6" fontWeight={700}>
               Uploaded Resumes ({resumes.length})
             </Typography>
           </Stack>
+          <Typography variant="caption" color="text.secondary">
+            Historical versions are preserved for audit traceability
+          </Typography>
         </Box>
         <Divider />
 
         {loading ? (
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 5 }}>
-            <CircularProgress size={24} />
-            <Typography color="text.secondary">Loading resumes...</Typography>
-          </Stack>
+          <LoadingState variant="table" rows={4} />
         ) : resumes.length === 0 ? (
-          <Box sx={{ p: 5, textAlign: 'center' }}>
-            <Typography color="text.secondary">
-              No resumes uploaded yet. Upload your PDF or DOCX resume to extract skills and
-              prepare for AI job matching.
-            </Typography>
-          </Box>
+          <EmptyState
+            icon={<DescriptionIcon />}
+            title="No resumes uploaded yet"
+            description="Upload your PDF or DOCX resume to extract skills and enable AI job matching."
+            actionLabel="Upload Resume"
+            onAction={() => fileInputRef.current?.click()}
+          />
         ) : (
           <TableContainer>
             <Table>
@@ -272,7 +310,7 @@ function ResumeManagementPage() {
                   return (
                     <TableRow key={resume.id} hover>
                       <TableCell>
-                        <Typography variant="body2" fontWeight={500}>
+                        <Typography variant="body2" fontWeight={600}>
                           {resume.originalFileName}
                         </Typography>
                       </TableCell>
@@ -304,17 +342,17 @@ function ResumeManagementPage() {
                           )}
                         </Stack>
                       </TableCell>
-                      <TableCell>
+                      <TableCell sx={{ whiteSpace: 'nowrap' }}>
                         <Typography variant="body2" color="text.secondary">
                           {new Date(resume.createdAt).toLocaleString()}
                         </Typography>
                       </TableCell>
-                      <TableCell align="right">
+                      <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
                         {resume.isOriginal && (
                           <Tooltip title="Customize for a Suitable Job (Score >= 70%)">
                             <IconButton
                               size="small"
-                              color="secondary"
+                              color="primary"
                               onClick={() => openCustomizeDialog(resume)}
                               aria-label={`Customize ${resume.originalFileName}`}
                             >
@@ -341,6 +379,13 @@ function ResumeManagementPage() {
                             <DownloadIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
+                        <Tooltip title="Resume deletion is disabled by the backend to preserve application version history">
+                          <span>
+                            <IconButton size="small" disabled aria-label={`Delete ${resume.originalFileName}`}>
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
                       </TableCell>
                     </TableRow>
                   );
@@ -349,23 +394,18 @@ function ResumeManagementPage() {
             </Table>
           </TableContainer>
         )}
-      </Paper>
+      </Card>
 
       {/* Customize Resume Dialog */}
-      <Dialog
-        open={Boolean(customizeSource)}
-        onClose={() => setCustomizeSource(null)}
-        maxWidth="sm"
-        fullWidth
-      >
+      <Dialog open={Boolean(customizeSource)} onClose={() => setCustomizeSource(null)} maxWidth="sm" fullWidth>
         {customizeSource && (
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Typography variant="h6" fontWeight={600}>
+              <Typography variant="h6" fontWeight={700}>
                 Customize Resume: {customizeSource.originalFileName}
               </Typography>
-              <IconButton onClick={() => setCustomizeSource(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setCustomizeSource(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
@@ -406,8 +446,10 @@ function ResumeManagementPage() {
                 </TextField>
               </Stack>
             </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setCustomizeSource(null)}>Cancel</Button>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+              <Button variant="outlined" onClick={() => setCustomizeSource(null)}>
+                Cancel
+              </Button>
               <Button
                 variant="contained"
                 onClick={handleCustomizeSubmit}
@@ -421,17 +463,12 @@ function ResumeManagementPage() {
       </Dialog>
 
       {/* Original vs Customized Comparison Dialog */}
-      <Dialog
-        open={Boolean(comparison)}
-        onClose={() => setComparison(null)}
-        maxWidth="lg"
-        fullWidth
-      >
+      <Dialog open={Boolean(comparison)} onClose={() => setComparison(null)} maxWidth="lg" fullWidth>
         {comparison && (
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   Original vs Customized Comparison
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
@@ -439,8 +476,8 @@ function ResumeManagementPage() {
                   &bull; Source: {comparison.customizationSource}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setComparison(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setComparison(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
@@ -492,7 +529,7 @@ function ResumeManagementPage() {
                       whiteSpace: 'pre-wrap',
                       fontFamily: 'monospace',
                       fontSize: '0.8rem',
-                      bgcolor: 'rgba(46, 125, 50, 0.04)',
+                      bgcolor: alpha(theme.palette.success.main, 0.05),
                     }}
                   >
                     {comparison.customizedResume.extractedText}
@@ -500,7 +537,7 @@ function ResumeManagementPage() {
                 </Grid>
               </Grid>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button
                 startIcon={<DownloadIcon />}
                 component="a"
@@ -517,17 +554,13 @@ function ResumeManagementPage() {
         )}
       </Dialog>
 
-      <Dialog
-        open={Boolean(selectedResume)}
-        onClose={() => setSelectedResume(null)}
-        maxWidth="md"
-        fullWidth
-      >
+      {/* View Resume Dialog */}
+      <Dialog open={Boolean(selectedResume)} onClose={() => setSelectedResume(null)} maxWidth="md" fullWidth>
         {selectedResume && (
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   {selectedResume.originalFileName} (v{selectedResume.versionNumber})
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
@@ -535,33 +568,27 @@ function ResumeManagementPage() {
                   {selectedResume.isOriginal ? 'Original' : 'Customized'}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setSelectedResume(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setSelectedResume(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
               <Grid container spacing={2} mb={2}>
                 <Grid size={{ xs: 12, sm: 4 }}>
-                  <Typography variant="caption" color="text.secondary">
-                    Name
-                  </Typography>
-                  <Typography variant="body2" fontWeight={500}>
+                  <Typography variant="caption" color="text.secondary">Name</Typography>
+                  <Typography variant="body2" fontWeight={600}>
                     {selectedResume.parsedData?.name || 'Not detected'}
                   </Typography>
                 </Grid>
                 <Grid size={{ xs: 12, sm: 4 }}>
-                  <Typography variant="caption" color="text.secondary">
-                    Email
-                  </Typography>
-                  <Typography variant="body2" fontWeight={500}>
+                  <Typography variant="caption" color="text.secondary">Email</Typography>
+                  <Typography variant="body2" fontWeight={600}>
                     {selectedResume.parsedData?.email || 'Not detected'}
                   </Typography>
                 </Grid>
                 <Grid size={{ xs: 12, sm: 4 }}>
-                  <Typography variant="caption" color="text.secondary">
-                    Phone
-                  </Typography>
-                  <Typography variant="body2" fontWeight={500}>
+                  <Typography variant="caption" color="text.secondary">Phone</Typography>
+                  <Typography variant="body2" fontWeight={600}>
                     {selectedResume.parsedData?.phone || 'Not detected'}
                   </Typography>
                 </Grid>
@@ -610,8 +637,9 @@ function ResumeManagementPage() {
                 {selectedResume.extractedText || '(No text extracted)'}
               </Paper>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button
+                variant="outlined"
                 startIcon={<DownloadIcon />}
                 component="a"
                 href={getResumeDownloadUrl(selectedResume.id)}
