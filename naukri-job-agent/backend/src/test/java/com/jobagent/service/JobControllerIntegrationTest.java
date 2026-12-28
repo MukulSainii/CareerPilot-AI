@@ -176,14 +176,14 @@ class JobControllerIntegrationTest {
         JobImportRequest first = new JobImportRequest(
                 "9876543210", "Spring Boot Developer", "FinTech Labs", "Bangalore",
                 3, 5, new BigDecimal("1400000"), new BigDecimal("2200000"),
-                "Spring Boot, Kafka, MySQL microservices",
+                "Java, Spring Boot, Kafka, MySQL microservices",
                 "https://www.naukri.com/job-listings-spring-boot-9876543210",
                 LocalDate.of(2026, 12, 23), JobSource.NAUKRI
         );
         JobImportRequest duplicate = new JobImportRequest(
                 "9876543210", "Spring Boot Developer", "FinTech Labs", "Bangalore",
                 3, 5, null, null,
-                "Duplicate listing",
+                "Java duplicate listing",
                 "https://www.naukri.com/job-listings-spring-boot-9876543210",
                 null, JobSource.NAUKRI
         );
@@ -210,6 +210,78 @@ class JobControllerIntegrationTest {
                 .andExpect(jsonPath("$.discoveredCount").value(2))
                 .andExpect(jsonPath("$.savedCount").value(1))
                 .andExpect(jsonPath("$.duplicateCount").value(1));
+    }
+
+    @Test
+    void searchFiltersOutJobsWithoutJavaKeywordInDescriptionOrSkills() throws Exception {
+        when(browserAutomationService.isEnabled()).thenReturn(true);
+
+        JobImportRequest javaInDescription = new JobImportRequest(
+                "1111111111", "Backend Engineer", "DescJava Corp", "Pune",
+                3, 5, null, null,
+                "Building scalable microservices using Java 17 and Spring Boot.",
+                "https://www.naukri.com/job-listings-backend-1111111111",
+                LocalDate.of(2026, 12, 24), JobSource.NAUKRI
+        );
+        JobImportRequest javaInSkillsOnly = new JobImportRequest(
+                "2222222222", "Software Engineer", "SkillJava Corp", "Bangalore",
+                2, 5, null, null,
+                "Build cloud-native backend APIs.\nSkills: Spring Boot, Java, AWS, MySQL",
+                "https://www.naukri.com/job-listings-swe-2222222222",
+                LocalDate.of(2026, 12, 24), JobSource.NAUKRI
+        );
+        JobImportRequest javascriptOnly = new JobImportRequest(
+                "3333333333", "Full Stack Developer", "JsOnly Corp", "Remote",
+                3, 5, null, null,
+                "Frontend and backend using JavaScript, React, and Node.js.\nSkills: JavaScript, React",
+                "https://www.naukri.com/job-listings-js-3333333333",
+                LocalDate.of(2026, 12, 24), JobSource.NAUKRI
+        );
+
+        when(browserAutomationService.searchJobs(any())).thenReturn(new BrowserSearchResult(
+                false,
+                "Discovered 3 listings.",
+                List.of(javaInDescription, javaInSkillsOnly, javascriptOnly)
+        ));
+
+        String searchPayload = """
+                {
+                  "title": "Software Engineer",
+                  "location": "Pune",
+                  "experienceYears": 4
+                }
+                """;
+
+        mockMvc.perform(post("/api/jobs/search")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(searchPayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.discoveredCount").value(3))
+                .andExpect(jsonPath("$.savedCount").value(2))
+                .andExpect(jsonPath("$.duplicateCount").value(0))
+                .andExpect(jsonPath("$.savedJobs[0].companyName").value("DescJava Corp"))
+                .andExpect(jsonPath("$.savedJobs[1].companyName").value("SkillJava Corp"));
+    }
+
+    @Test
+    void importDoesNotExtractJavaSkillFromJavaScriptOnlyDescription() throws Exception {
+        String payload = """
+                {
+                  "title": "Frontend Developer",
+                  "companyName": "UI Corp",
+                  "location": "Remote",
+                  "jobDescription": "Expert in JavaScript and React web applications.",
+                  "jobUrl": "https://example.com/frontend-dev"
+                }
+                """;
+
+        mockMvc.perform(post("/api/jobs/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.extractedSkills.length()").value(2))
+                .andExpect(jsonPath("$.extractedSkills[0]").value("React"))
+                .andExpect(jsonPath("$.extractedSkills[1]").value("JavaScript"));
     }
 
     @Test

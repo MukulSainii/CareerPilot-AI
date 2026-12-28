@@ -20,6 +20,7 @@ import com.jobagent.repository.ApplicationRepository;
 import com.jobagent.repository.JobRepository;
 import com.jobagent.repository.UserPreferenceRepository;
 import com.jobagent.repository.UserRepository;
+import com.jobagent.util.KeywordMatcher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -89,8 +90,18 @@ public class JobSearchService {
 
         List<JobResponse> savedJobs = new ArrayList<>();
         int duplicates = 0;
+        int filteredOut = 0;
 
         for (JobImportRequest candidate : result.jobs()) {
+            List<String> matchedSkills = extractSkillsFromDescription(candidate.jobDescription(), configuredSkills);
+            if (!KeywordMatcher.matchesKeywordInDescriptionOrSkills(
+                    candidate.jobDescription(), matchedSkills, KeywordMatcher.DEFAULT_REQUIRED_KEYWORD)) {
+                filteredOut++;
+                log.debug("Skipping discovered job '{}' at '{}' — missing keyword '{}' in description or skills.",
+                        candidate.title(), candidate.companyName(), KeywordMatcher.DEFAULT_REQUIRED_KEYWORD);
+                continue;
+            }
+
             String validatedUrl = normalizeAndValidateUrl(candidate.jobUrl());
             JobSource source = resolveSource(candidate.source(), validatedUrl);
             String externalJobId = resolveExternalJobId(candidate.externalJobId(), validatedUrl);
@@ -109,10 +120,17 @@ public class JobSearchService {
                 ? "PLAYWRIGHT_PERMITTED"
                 : "MANUAL_FALLBACK";
 
+        String message = result.message();
+        if (filteredOut > 0) {
+            message = message + " Filtered out " + filteredOut
+                    + " listing(s) missing keyword '" + KeywordMatcher.DEFAULT_REQUIRED_KEYWORD
+                    + "' in description or skills.";
+        }
+
         return new JobSearchResponse(
                 mode,
                 result.manualFallbackRequired(),
-                result.message(),
+                message,
                 result.jobs().size(),
                 savedJobs.size(),
                 duplicates,
@@ -371,11 +389,10 @@ public class JobSearchService {
         if (description == null || description.isBlank() || configuredSkills == null || configuredSkills.isEmpty()) {
             return List.of();
         }
-        String lowerDesc = description.toLowerCase(Locale.ROOT);
         Set<String> matched = new LinkedHashSet<>();
         for (String skill : configuredSkills) {
             String trimmed = skill.trim();
-            if (!trimmed.isEmpty() && lowerDesc.contains(trimmed.toLowerCase(Locale.ROOT))) {
+            if (!trimmed.isEmpty() && KeywordMatcher.containsKeyword(description, trimmed)) {
                 matched.add(trimmed);
             }
         }
