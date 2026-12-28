@@ -44,3 +44,12 @@ export async function fetchAnalyses() {
   const response = await api.get('/analyses');
   return response.data;
 }
+
+export async function deleteJob(jobId) {
+  await api.delete(`/jobs/${jobId}`);
+}
+
+export async function batchDeleteJobs(jobIds) {
+  const response = await api.post('/jobs/batch-delete', { jobIds });
+  return response.data;
+}

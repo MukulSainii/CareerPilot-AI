@@ -134,4 +134,119 @@ describe('JobsPage', () => {
       expect(navState.openApplicationId).toBe(55);
     });
   });
+
+  it('clears restrictive filters and reloads all saved jobs after Naukri search discovers jobs', async () => {
+    const fetchSpy = vi
+      .spyOn(jobService, 'fetchJobs')
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 99,
+          title: 'Senior Backend Engineer - Java',
+          companyName: 'CloudNine',
+          location: 'Bengaluru',
+          experienceMin: 3,
+          experienceMax: 6,
+          jobDescription: 'Java Spring Boot microservices',
+          source: 'NAUKRI',
+          extractedSkills: ['Java'],
+        },
+      ]);
+    vi.spyOn(jobService, 'searchJobs').mockResolvedValue({
+      mode: 'PLAYWRIGHT_PERMITTED',
+      manualFallbackRequired: false,
+      message: 'Discovered 10 job listing(s) via permitted browser session.',
+      discoveredCount: 10,
+      savedCount: 9,
+      duplicateCount: 1,
+      savedJobs: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <JobsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/No jobs saved yet/i)).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText(/Title \/ Role/i), {
+      target: { value: 'Java Full Stack Developer' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Search Naukri/i }));
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenLastCalledWith({
+        title: '',
+        location: '',
+        experience: '',
+        source: '',
+        postedWithinDays: '',
+      });
+      expect(screen.getByText('Senior Backend Engineer - Java')).toBeInTheDocument();
+      expect(screen.getByText(/Filters were cleared so all saved jobs are visible below/i)).toBeInTheDocument();
+    });
+  });
+
+  it('supports single and multi-select batch deletion with confirmation', async () => {
+    const jobs = [
+      {
+        id: 1,
+        title: 'Role One',
+        companyName: 'Alpha Corp',
+        location: 'Pune',
+        jobDescription: 'Java',
+        source: 'NAUKRI',
+        extractedSkills: [],
+      },
+      {
+        id: 2,
+        title: 'Role Two',
+        companyName: 'Beta Corp',
+        location: 'Remote',
+        jobDescription: 'Spring Boot',
+        source: 'NAUKRI',
+        extractedSkills: [],
+      },
+    ];
+    vi.spyOn(jobService, 'fetchJobs')
+      .mockResolvedValueOnce(jobs)
+      .mockResolvedValueOnce([jobs[1]])
+      .mockResolvedValueOnce([]);
+    const deleteSpy = vi.spyOn(jobService, 'deleteJob').mockResolvedValue();
+    const batchDeleteSpy = vi.spyOn(jobService, 'batchDeleteJobs').mockResolvedValue({
+      requestedCount: 1,
+      deletedCount: 1,
+      skippedCount: 0,
+      deletedIds: [2],
+      messages: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <JobsPage />
+      </MemoryRouter>
+    );
+
+    const deleteFirstBtn = await screen.findByLabelText('Delete Role One');
+    fireEvent.click(deleteFirstBtn);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Delete/i }));
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(1);
+    });
+
+    const checkboxTwo = await screen.findByRole('checkbox', { name: 'Select Role Two' });
+    fireEvent.click(checkboxTwo);
+    fireEvent.click(screen.getByRole('button', { name: /Delete Selected \(1\)/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Delete/i }));
+
+    await waitFor(() => {
+      expect(batchDeleteSpy).toHaveBeenCalledWith([2]);
+      expect(screen.getByText(/Deleted 1 selected job\(s\)/i)).toBeInTheDocument();
+    });
+  });
 });

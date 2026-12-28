@@ -33,6 +33,7 @@ import {
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CloseIcon from '@mui/icons-material/Close';
+import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
 import LoginIcon from '@mui/icons-material/Login';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
@@ -41,6 +42,8 @@ import VisibilityIcon from '@mui/icons-material/Visibility';
 import WorkOutlineOutlinedIcon from '@mui/icons-material/WorkOutlineOutlined';
 import {
   analyzeJob,
+  batchDeleteJobs,
+  deleteJob,
   fetchAnalyses,
   fetchJobs,
   importJob,
@@ -106,6 +109,8 @@ function JobsPage() {
   const [selectedJobIds, setSelectedJobIds] = useState([]);
   const [batchPreparing, setBatchPreparing] = useState(false);
   const [selectedAnalysis, setSelectedAnalysis] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
 
   const allJobsSelected = jobs.length > 0 && selectedJobIds.length === jobs.length;
   const someJobsSelected = selectedJobIds.length > 0 && selectedJobIds.length < jobs.length;
@@ -137,6 +142,44 @@ function JobsPage() {
       setError(err.response?.data?.message || err.message || 'Batch prepare failed.');
     } finally {
       setBatchPreparing(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      if (deleteTarget.mode === 'single') {
+        const job = deleteTarget.job;
+        await deleteJob(job.id);
+        setSelectedJobIds((prev) => prev.filter((id) => id !== job.id));
+        if (selectedJob?.id === job.id) {
+          setSelectedJob(null);
+        }
+        setInfoMessage(`Deleted "${job.title}" at "${job.companyName}" from your job listing.`);
+      } else {
+        const ids = deleteTarget.jobIds;
+        const result = await batchDeleteJobs(ids);
+        const deletedSet = new Set(result.deletedIds || []);
+        setSelectedJobIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        if (selectedJob && deletedSet.has(selectedJob.id)) {
+          setSelectedJob(null);
+        }
+        const skipNote =
+          result.skippedCount > 0 && result.messages?.length > 0
+            ? ` (${result.skippedCount} skipped — already applied jobs cannot be deleted.)`
+            : '';
+        setInfoMessage(`Deleted ${result.deletedCount} selected job(s).${skipNote}`);
+      }
+      setDeleteTarget(null);
+      await loadJobs(filters);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to delete job(s).');
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -261,12 +304,25 @@ function JobsPage() {
         postedWithinDays: filters.postedWithinDays ? Number(filters.postedWithinDays) : undefined,
         maxResults: 10,
       });
-      setInfoMessage(
-        `${result.message} (Discovered: ${result.discoveredCount}, Saved: ${result.savedCount}, Duplicates skipped: ${result.duplicateCount})`
+      const hasActiveFilters = Boolean(
+        filters.title.trim() ||
+        filters.location.trim() ||
+        filters.experience ||
+        filters.source ||
+        filters.postedWithinDays
       );
-      if (result.savedCount > 0) {
-        await loadJobs(filters);
+      if (result.savedCount > 0 || result.duplicateCount > 0) {
+        const empty = { title: '', location: '', experience: '', source: '', postedWithinDays: '' };
+        setFilters(empty);
+        await loadJobs(empty);
       }
+      const suffix =
+        (result.savedCount > 0 || result.duplicateCount > 0) && hasActiveFilters
+          ? ' Filters were cleared so all saved jobs are visible below.'
+          : '';
+      setInfoMessage(
+        `${result.message} (Discovered: ${result.discoveredCount}, Saved: ${result.savedCount}, Duplicates skipped: ${result.duplicateCount})${suffix}`
+      );
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Job search request failed.');
     } finally {
@@ -354,7 +410,7 @@ function JobsPage() {
                 directly via URL and pasted job description.
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', useFlexGap: true }}>
               <Button
                 variant="outlined"
                 color="secondary"
@@ -389,6 +445,15 @@ function JobsPage() {
                 disabled={batchPreparing || selectedJobIds.length === 0}
               >
                 {batchPreparing ? 'Preparing...' : `Prepare Selected (${selectedJobIds.length})`}
+              </Button>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteOutlinedIcon />}
+                onClick={() => setDeleteTarget({ mode: 'batch', jobIds: [...selectedJobIds] })}
+                disabled={deleting || selectedJobIds.length === 0}
+              >
+                {`Delete Selected (${selectedJobIds.length})`}
               </Button>
               <Button
                 variant="contained"
@@ -655,6 +720,17 @@ function JobsPage() {
                           </IconButton>
                         </Tooltip>
                       )}
+                      <Tooltip title="Delete Job">
+                        <IconButton
+                          size="small"
+                          color="error"
+                          onClick={() => setDeleteTarget({ mode: 'single', job })}
+                          disabled={deleting}
+                          aria-label={`Delete ${job.title}`}
+                        >
+                          <DeleteOutlinedIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
                     </TableCell>
                   </TableRow>
                   );
@@ -1019,6 +1095,67 @@ function JobsPage() {
             <DialogActions>
               <Button variant="contained" onClick={() => setSelectedJob(null)}>
                 Close
+              </Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+
+      {/* Delete Confirmation Dialog */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        maxWidth="xs"
+        fullWidth
+      >
+        {deleteTarget && (
+          <>
+            <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Typography variant="h6" component="span" fontWeight={600}>
+                {deleteTarget.mode === 'single'
+                  ? 'Delete Job?'
+                  : `Delete ${deleteTarget.jobIds.length} Selected Job(s)?`}
+              </Typography>
+              <IconButton
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+                aria-label="Close delete confirmation"
+              >
+                <CloseIcon />
+              </IconButton>
+            </DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={1.5}>
+                {deleteTarget.mode === 'single' ? (
+                  <Typography variant="body2">
+                    Remove <strong>{deleteTarget.job.title}</strong> at{' '}
+                    <strong>{deleteTarget.job.companyName}</strong> from your saved job listings?
+                  </Typography>
+                ) : (
+                  <Typography variant="body2">
+                    Remove <strong>{deleteTarget.jobIds.length} selected job(s)</strong> from your
+                    saved job listings?
+                  </Typography>
+                )}
+                <Alert severity="info">
+                  Any unsubmitted drafts and analyses for removed jobs will also be deleted. Jobs
+                  that have already been <strong>Applied</strong> are protected and will be skipped
+                  to preserve your application history.
+                </Alert>
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                color="error"
+                startIcon={deleting ? <CircularProgress size={16} color="inherit" /> : <DeleteOutlinedIcon />}
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+              >
+                {deleting ? 'Deleting...' : 'Confirm Delete'}
               </Button>
             </DialogActions>
           </>

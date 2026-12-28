@@ -2,16 +2,21 @@ package com.jobagent.service;
 
 import com.jobagent.browser.BrowserAutomationService;
 import com.jobagent.browser.BrowserAutomationService.BrowserSearchResult;
+import com.jobagent.dto.BatchDeleteResponse;
 import com.jobagent.dto.JobImportRequest;
 import com.jobagent.dto.JobResponse;
 import com.jobagent.dto.JobSearchRequest;
 import com.jobagent.dto.JobSearchResponse;
 import com.jobagent.entity.Job;
+import com.jobagent.entity.JobApplication;
 import com.jobagent.entity.User;
 import com.jobagent.entity.UserPreference;
+import com.jobagent.entity.enums.ApplicationStatus;
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.exception.ApprovalViolationException;
 import com.jobagent.exception.DuplicateResourceException;
 import com.jobagent.exception.ResourceNotFoundException;
+import com.jobagent.repository.ApplicationRepository;
 import com.jobagent.repository.JobRepository;
 import com.jobagent.repository.UserPreferenceRepository;
 import com.jobagent.repository.UserRepository;
@@ -38,16 +43,19 @@ public class JobSearchService {
     private static final Pattern NAUKRI_JOB_ID_PATTERN = Pattern.compile("(\\d{8,14})(?:\\?|$|/)");
 
     private final JobRepository jobRepository;
+    private final ApplicationRepository applicationRepository;
     private final UserRepository userRepository;
     private final UserPreferenceRepository preferenceRepository;
     private final BrowserAutomationService browserAutomationService;
 
     public JobSearchService(
             JobRepository jobRepository,
+            ApplicationRepository applicationRepository,
             UserRepository userRepository,
             UserPreferenceRepository preferenceRepository,
             BrowserAutomationService browserAutomationService) {
         this.jobRepository = jobRepository;
+        this.applicationRepository = applicationRepository;
         this.userRepository = userRepository;
         this.preferenceRepository = preferenceRepository;
         this.browserAutomationService = browserAutomationService;
@@ -161,6 +169,49 @@ public class JobSearchService {
     public JobResponse getJobById(Long id) {
         Job job = findJobOrThrow(id);
         return toResponse(job, loadConfiguredSkills());
+    }
+
+    @Transactional
+    public void deleteJob(Long id) {
+        Job job = findJobOrThrow(id);
+        JobApplication application = applicationRepository.findByJobId(id).orElse(null);
+        if (application != null) {
+            if (application.getApplicationStatus() == ApplicationStatus.APPLIED) {
+                throw new ApprovalViolationException(
+                        "Cannot delete job '" + job.getTitle() + "' because it has already been applied to. "
+                                + "Applied job history must be preserved.");
+            }
+            applicationRepository.delete(application);
+            applicationRepository.flush();
+        }
+        jobRepository.delete(job);
+        log.info("Deleted job id={} title='{}' company='{}'", job.getId(), job.getTitle(), job.getCompanyName());
+    }
+
+    @Transactional
+    public BatchDeleteResponse deleteJobsBatch(List<Long> jobIds) {
+        List<Long> distinctIds = jobIds.stream().distinct().toList();
+        List<Long> deletedIds = new ArrayList<>();
+        List<String> messages = new ArrayList<>();
+        int skipped = 0;
+
+        for (Long jobId : distinctIds) {
+            try {
+                deleteJob(jobId);
+                deletedIds.add(jobId);
+            } catch (ResourceNotFoundException | ApprovalViolationException ex) {
+                skipped++;
+                messages.add("Job " + jobId + " skipped: " + ex.getMessage());
+            }
+        }
+
+        return new BatchDeleteResponse(
+                distinctIds.size(),
+                deletedIds.size(),
+                skipped,
+                deletedIds,
+                messages
+        );
     }
 
     public Job findJobOrThrow(Long id) {

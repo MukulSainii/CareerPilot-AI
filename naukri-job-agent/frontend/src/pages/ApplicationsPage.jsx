@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -14,17 +14,20 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  FormControlLabel,
   Grid,
   IconButton,
   MenuItem,
   Paper,
   Stack,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Tooltip,
   Typography,
@@ -36,11 +39,14 @@ import DownloadIcon from '@mui/icons-material/Download';
 import HighlightOffIcon from '@mui/icons-material/HighlightOff';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
+import RocketLaunchIcon from '@mui/icons-material/RocketLaunch';
 import SendIcon from '@mui/icons-material/Send';
 import VisibilityIcon from '@mui/icons-material/Visibility';
 import {
+  applyAllApproved,
   approveApplication,
   batchApproveApplications,
+  confirmManualSubmission,
   fetchApplications,
   fetchAuditLogs,
   fillMissingForPending,
@@ -48,9 +54,15 @@ import {
   prepareApplication,
   rejectApplication,
   submitApplication,
+  updateApplicationType,
 } from '../services/applicationService';
 import { fetchJobs } from '../services/jobService';
 import { fetchResumes } from '../services/resumeService';
+import {
+  APPLICATION_TYPE_OPTIONS,
+  applicationTypeColor,
+  formatApplicationType,
+} from '../utils/applicationFormatters';
 
 function ApplicationsPage() {
   const location = useLocation();
@@ -85,6 +97,19 @@ function ApplicationsPage() {
   const [batchApproving, setBatchApproving] = useState(false);
   const [bulkMissingAnswers, setBulkMissingAnswers] = useState({});
   const [savingBulkMissing, setSavingBulkMissing] = useState(false);
+  const [activeTab, setActiveTab] = useState('AI_APPLY');
+  const [applyingAll, setApplyingAll] = useState(false);
+  const [applyAllResult, setApplyAllResult] = useState(null);
+  const [manualConfirmTarget, setManualConfirmTarget] = useState(null);
+  const [manualConfirmedCheck, setManualConfirmedCheck] = useState(false);
+  const [manualRef, setManualRef] = useState('');
+  const [manualCareerUrl, setManualCareerUrl] = useState('');
+  const [manualNotes, setManualNotes] = useState('');
+  const [confirmingManual, setConfirmingManual] = useState(false);
+  const [manualConfirmError, setManualConfirmError] = useState(null);
+  const [editAppType, setEditAppType] = useState('DIRECT_APPLY');
+  const [editCareerUrl, setEditCareerUrl] = useState('');
+  const [savingAppType, setSavingAppType] = useState(false);
 
   const getMissingDetails = (app) => {
     if (Array.isArray(app?.missingFieldDetails) && app.missingFieldDetails.length > 0) {
@@ -119,9 +144,20 @@ function ApplicationsPage() {
     return 'info';
   };
 
-  const pendingApps = applications.filter((a) => a.applicationStatus === 'PENDING_APPROVAL');
-  const approvedAppsWithUrl = applications.filter(
-    (a) => a.applicationStatus === 'APPROVED' && a.jobUrl
+  // Cleanly separate non-applied jobs into AI Apply vs Manual Apply; APPLIED jobs live on /applied-jobs
+  const appliedCount = applications.filter((a) => a.applicationStatus === 'APPLIED').length;
+  const aiQueueApps = applications.filter(
+    (a) => a.applicationStatus !== 'APPLIED' && a.applicationType !== 'EXTERNAL_WEBSITE'
+  );
+  const manualQueueApps = applications.filter(
+    (a) => a.applicationStatus !== 'APPLIED' && a.applicationType === 'EXTERNAL_WEBSITE'
+  );
+  const activeQueueApps = activeTab === 'MANUAL_APPLY' ? manualQueueApps : aiQueueApps;
+
+  const pendingApps = activeQueueApps.filter((a) => a.applicationStatus === 'PENDING_APPROVAL');
+  const approvedAiApps = aiQueueApps.filter((a) => a.applicationStatus === 'APPROVED');
+  const approvedAppsWithUrl = activeQueueApps.filter(
+    (a) => a.applicationStatus === 'APPROVED' && (a.companyCareerUrl || a.jobUrl)
   );
 
   // Collect all unique missing fields across all pending applications so user fills them ONCE
@@ -135,7 +171,7 @@ function ApplicationsPage() {
   });
   const uniquePendingMissing = Array.from(uniquePendingMissingMap.values());
 
-  const filteredApplications = applications.filter((app) => {
+  const filteredApplications = activeQueueApps.filter((app) => {
     const matchesStatus = !statusFilter || app.applicationStatus === statusFilter;
     const q = searchQuery.trim().toLowerCase();
     const matchesSearch =
@@ -227,14 +263,94 @@ function ApplicationsPage() {
   const handleOpenSelectedApprovedLinks = () => {
     const list = selectedApprovedWithUrl.length > 0 ? selectedApprovedWithUrl : approvedAppsWithUrl;
     list.forEach((app) => {
-      window.open(app.jobUrl, '_blank', 'noopener,noreferrer');
+      const targetUrl = app.companyCareerUrl || app.jobUrl;
+      if (targetUrl) {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
     });
   };
 
   const handleOpenAllApprovedLinks = () => {
     approvedAppsWithUrl.forEach((app) => {
-      window.open(app.jobUrl, '_blank', 'noopener,noreferrer');
+      const targetUrl = app.companyCareerUrl || app.jobUrl;
+      if (targetUrl) {
+        window.open(targetUrl, '_blank', 'noopener,noreferrer');
+      }
     });
+  };
+
+  const handleApplyAll = async () => {
+    setApplyingAll(true);
+    setError(null);
+    setApplyAllResult(null);
+    try {
+      const result = await applyAllApproved();
+      setApplyAllResult(result);
+      await loadAll();
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Apply All failed.');
+    } finally {
+      setApplyingAll(false);
+    }
+  };
+
+  const openManualConfirmDialog = (app) => {
+    setManualConfirmTarget(app);
+    setManualConfirmedCheck(false);
+    setManualRef('');
+    setManualCareerUrl(app.companyCareerUrl || app.jobUrl || '');
+    setManualNotes('');
+    setManualConfirmError(null);
+  };
+
+  const handleConfirmManualSubmit = async () => {
+    if (!manualConfirmTarget || !manualConfirmedCheck) {
+      setManualConfirmError('Please confirm that you have successfully submitted the application.');
+      return;
+    }
+    setConfirmingManual(true);
+    setManualConfirmError(null);
+    try {
+      const updated = await confirmManualSubmission(manualConfirmTarget.id, {
+        confirmed: true,
+        submissionReference: manualRef.trim() || undefined,
+        companyCareerUrl: manualCareerUrl.trim() || undefined,
+        notes: manualNotes.trim() || undefined,
+      });
+      setManualConfirmTarget(null);
+      setInfoMessage(
+        `"${updated.jobTitle}" moved to Applied Jobs with tracking status APPLIED.`
+      );
+      await loadAll();
+    } catch (err) {
+      setManualConfirmError(
+        err.response?.data?.message || err.message || 'Could not confirm manual submission.'
+      );
+    } finally {
+      setConfirmingManual(false);
+    }
+  };
+
+  const handleSaveApplicationType = async () => {
+    if (!selectedApp) return;
+    setSavingAppType(true);
+    setActionError(null);
+    try {
+      const updated = await updateApplicationType(selectedApp.id, {
+        applicationType: editAppType,
+        companyCareerUrl: editCareerUrl.trim() || undefined,
+      });
+      setSelectedApp(updated);
+      setInfoMessage(
+        `Updated "${updated.jobTitle}" application type to ${formatApplicationType(updated.applicationType)}.`
+      );
+      setAuditLogs(await fetchAuditLogs(updated.id));
+      await loadAll();
+    } catch (err) {
+      setActionError(err.response?.data?.message || err.message || 'Failed to update application type.');
+    } finally {
+      setSavingAppType(false);
+    }
   };
 
   const handleSaveMissingDetails = async () => {
@@ -292,6 +408,8 @@ function ApplicationsPage() {
     setReasonNote('');
     setSubmissionRef('');
     setMissingAnswers({});
+    setEditAppType(app.applicationType || 'DIRECT_APPLY');
+    setEditCareerUrl(app.companyCareerUrl || '');
     try {
       const logs = await fetchAuditLogs(app.id);
       setAuditLogs(Array.isArray(logs) ? logs : []);
@@ -353,7 +471,9 @@ function ApplicationsPage() {
         manualSubmissionReference: submissionRef.trim() || undefined,
       });
       setSelectedApp(updated);
-      setInfoMessage(`Recorded application submission for "${updated.jobTitle}".`);
+      setInfoMessage(
+        `Recorded verified submission for "${updated.jobTitle}" and moved it to Applied Jobs.`
+      );
       setAuditLogs(await fetchAuditLogs(updated.id));
       await loadAll();
     } catch (err) {
@@ -474,7 +594,16 @@ function ApplicationsPage() {
                 fields, and waits for explicit human approval. Applications are never submitted here.
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+              <Button
+                variant="outlined"
+                color="success"
+                component={RouterLink}
+                to="/applied-jobs"
+                startIcon={<CheckCircleOutlineIcon />}
+              >
+                Applied Jobs ({appliedCount})
+              </Button>
               <Button
                 variant="outlined"
                 startIcon={<DownloadIcon />}
@@ -496,6 +625,26 @@ function ApplicationsPage() {
             </Stack>
           </Stack>
 
+          <Box sx={{ borderBottom: 1, borderColor: 'divider', mt: 2 }}>
+            <Tabs
+              value={activeTab}
+              onChange={(_, val) => {
+                setActiveTab(val);
+                setSelectedIds([]);
+                setStatusFilter('');
+              }}
+            >
+              <Tab
+                value="AI_APPLY"
+                label={`AI Apply Jobs (${aiQueueApps.length})`}
+              />
+              <Tab
+                value="MANUAL_APPLY"
+                label={`Manual Apply Jobs (${manualQueueApps.length})`}
+              />
+            </Tabs>
+          </Box>
+
           <Grid container spacing={2} sx={{ mt: 1 }}>
             <Grid size={{ xs: 12, sm: 6 }}>
               <TextField
@@ -515,14 +664,25 @@ function ApplicationsPage() {
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
-                <MenuItem value="">All Statuses</MenuItem>
+                <MenuItem value="">All Pending/Active</MenuItem>
                 <MenuItem value="PENDING_APPROVAL">Pending Approval</MenuItem>
                 <MenuItem value="APPROVED">Approved</MenuItem>
-                <MenuItem value="APPLIED">Applied</MenuItem>
+                <MenuItem value="FAILED">Failed (Retry)</MenuItem>
                 <MenuItem value="REJECTED">Rejected</MenuItem>
               </TextField>
             </Grid>
           </Grid>
+
+          {applyAllResult && (
+            <Alert severity="info" sx={{ mt: 2 }} onClose={() => setApplyAllResult(null)}>
+              <strong>Apply All Summary:</strong> Processed {applyAllResult.processedCount} approved
+              AI job(s) &bull; Applied: {applyAllResult.appliedCount} &bull; Needs attention:{' '}
+              {applyAllResult.needsAttentionCount} &bull; Failed: {applyAllResult.failedCount} &bull;
+              Skipped external (Manual Apply): {applyAllResult.skippedExternalCount} &bull; Skipped
+              already applied: {applyAllResult.skippedAlreadyAppliedCount}.
+              Only verified submissions move to Applied Jobs.
+            </Alert>
+          )}
 
           {error && (
             <Alert severity="error" sx={{ mt: 2 }} onClose={() => setError(null)}>
@@ -608,10 +768,23 @@ function ApplicationsPage() {
           <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
             <AssignmentTurnedInOutlinedIcon color="primary" />
             <Typography variant="h6" fontWeight={600}>
-              Tracked Applications ({filteredApplications.length})
+              {activeTab === 'MANUAL_APPLY'
+                ? `Manual Apply Jobs (${filteredApplications.length})`
+                : `AI Apply Jobs (${filteredApplications.length})`}
             </Typography>
           </Stack>
           <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+            {activeTab === 'AI_APPLY' && approvedAiApps.length > 0 && (
+              <Button
+                variant="outlined"
+                color="primary"
+                startIcon={applyingAll ? <CircularProgress size={16} color="inherit" /> : <RocketLaunchIcon />}
+                disabled={applyingAll}
+                onClick={handleApplyAll}
+              >
+                {applyingAll ? 'Checking...' : `Apply All Approved (${approvedAiApps.length})`}
+              </Button>
+            )}
             {selectedApprovedWithUrl.length > 0 && (
               <Button
                 variant="outlined"
@@ -665,6 +838,7 @@ function ApplicationsPage() {
                   </TableCell>
                   <TableCell>Job Title</TableCell>
                   <TableCell>Company</TableCell>
+                  <TableCell>Type</TableCell>
                   <TableCell>Resume</TableCell>
                   <TableCell>Match</TableCell>
                   <TableCell>Version</TableCell>
@@ -702,6 +876,14 @@ function ApplicationsPage() {
                       </Typography>
                     </TableCell>
                     <TableCell>{app.companyName}</TableCell>
+                    <TableCell>
+                      <Chip
+                        label={formatApplicationType(app.applicationType)}
+                        size="small"
+                        color={applicationTypeColor(app.applicationType)}
+                        variant="outlined"
+                      />
+                    </TableCell>
                     <TableCell>
                       <Typography variant="body2">{app.resumeFileName}</Typography>
                       <Typography variant="caption" color="text.secondary">
@@ -753,7 +935,34 @@ function ApplicationsPage() {
                       />
                     </TableCell>
                     <TableCell>
-                      {app.applicationStatus === 'APPROVED' ? (
+                      {activeTab === 'MANUAL_APPLY' ? (
+                        <Stack direction="row" spacing={1}>
+                          {(app.companyCareerUrl || app.jobUrl) && (
+                            <Button
+                              variant="outlined"
+                              color="warning"
+                              size="small"
+                              endIcon={<OpenInNewIcon fontSize="small" />}
+                              component="a"
+                              href={app.companyCareerUrl || app.jobUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              sx={{ whiteSpace: 'nowrap' }}
+                            >
+                              Career Page
+                            </Button>
+                          )}
+                          <Button
+                            variant="contained"
+                            color="success"
+                            size="small"
+                            onClick={() => openManualConfirmDialog(app)}
+                            sx={{ whiteSpace: 'nowrap' }}
+                          >
+                            Confirm Applied
+                          </Button>
+                        </Stack>
+                      ) : app.applicationStatus === 'APPROVED' ? (
                         app.jobUrl ? (
                           <Tooltip title="Open approved job link in a new tab to submit manually">
                             <Button
@@ -976,6 +1185,52 @@ function ApplicationsPage() {
                   </Stack>
                 </Paper>
               )}
+              {selectedApp.applicationStatus !== 'APPLIED' && (
+                <Paper variant="outlined" sx={{ p: 2, mb: 2.5, bgcolor: 'background.default' }}>
+                  <Typography variant="subtitle2" fontWeight={600} gutterBottom>
+                    Application Routing (AI Apply vs Manual Apply)
+                  </Typography>
+                  <Grid container spacing={1.5} sx={{ alignItems: 'center' }}>
+                    <Grid size={{ xs: 12, sm: 4 }}>
+                      <TextField
+                        select
+                        size="small"
+                        fullWidth
+                        label="Application Type"
+                        value={editAppType}
+                        onChange={(e) => setEditAppType(e.target.value)}
+                      >
+                        {APPLICATION_TYPE_OPTIONS.map((opt) => (
+                          <MenuItem key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </MenuItem>
+                        ))}
+                      </TextField>
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 5 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        label="Company Career URL (for External Website)"
+                        value={editCareerUrl}
+                        onChange={(e) => setEditCareerUrl(e.target.value)}
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 3 }}>
+                      <Button
+                        variant="outlined"
+                        size="small"
+                        fullWidth
+                        disabled={savingAppType}
+                        onClick={handleSaveApplicationType}
+                      >
+                        {savingAppType ? 'Saving...' : 'Update Type'}
+                      </Button>
+                    </Grid>
+                  </Grid>
+                </Paper>
+              )}
+
               <Typography variant="subtitle2" fontWeight={600} gutterBottom>
                 Prepared Form Fields (Verified Data Only)
               </Typography>
@@ -1104,6 +1359,85 @@ function ApplicationsPage() {
             <DialogActions>
               <Button variant="contained" onClick={() => setSelectedApp(null)}>
                 Close
+              </Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+
+      {/* Explicit Manual Submission Confirmation Dialog */}
+      <Dialog
+        open={Boolean(manualConfirmTarget)}
+        onClose={() => setManualConfirmTarget(null)}
+        maxWidth="sm"
+        fullWidth
+      >
+        {manualConfirmTarget && (
+          <>
+            <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Box>
+                <Typography variant="h6" fontWeight={600}>
+                  Confirm Manual Application Submission
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  {manualConfirmTarget.jobTitle} — {manualConfirmTarget.companyName}
+                </Typography>
+              </Box>
+              <IconButton onClick={() => setManualConfirmTarget(null)} aria-label="Close">
+                <CloseIcon />
+              </IconButton>
+            </DialogTitle>
+            <DialogContent dividers>
+              <Stack spacing={2}>
+                <Alert severity="info">
+                  Opening the company career website does not mark a job as applied. Move it to
+                  Applied Jobs only after you successfully submit your application.
+                </Alert>
+                {manualConfirmError && <Alert severity="error">{manualConfirmError}</Alert>}
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      checked={manualConfirmedCheck}
+                      onChange={(e) => setManualConfirmedCheck(e.target.checked)}
+                    />
+                  }
+                  label="I confirm that I have successfully submitted this application on the external company website."
+                />
+                <TextField
+                  label="Confirmation Reference ID (optional)"
+                  placeholder="e.g. WORKDAY-2026-8841"
+                  size="small"
+                  fullWidth
+                  value={manualRef}
+                  onChange={(e) => setManualRef(e.target.value)}
+                />
+                <TextField
+                  label="Company Career Page URL (optional)"
+                  size="small"
+                  fullWidth
+                  value={manualCareerUrl}
+                  onChange={(e) => setManualCareerUrl(e.target.value)}
+                />
+                <TextField
+                  label="Notes (optional)"
+                  size="small"
+                  multiline
+                  rows={2}
+                  fullWidth
+                  value={manualNotes}
+                  onChange={(e) => setManualNotes(e.target.value)}
+                />
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setManualConfirmTarget(null)}>Cancel</Button>
+              <Button
+                variant="contained"
+                color="success"
+                disabled={confirmingManual || !manualConfirmedCheck}
+                onClick={handleConfirmManualSubmit}
+              >
+                {confirmingManual ? 'Moving...' : 'Move to Applied Jobs'}
               </Button>
             </DialogActions>
           </>

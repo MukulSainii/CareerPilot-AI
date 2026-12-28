@@ -1,6 +1,9 @@
 package com.jobagent.entity;
 
+import com.jobagent.entity.enums.ApplicationMethod;
 import com.jobagent.entity.enums.ApplicationStatus;
+import com.jobagent.entity.enums.ApplicationTrackingStatus;
+import com.jobagent.entity.enums.ApplicationType;
 import com.jobagent.entity.enums.ApprovalStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -69,6 +72,24 @@ public class JobApplication {
 
     @Column(name = "applied_at")
     private Instant appliedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "application_type", nullable = false, length = 40)
+    private ApplicationType applicationType = ApplicationType.DIRECT_APPLY;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "tracking_status", length = 40)
+    private ApplicationTrackingStatus trackingStatus;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "application_method", length = 30)
+    private ApplicationMethod applicationMethod;
+
+    @Column(name = "tracking_notes", columnDefinition = "LONGTEXT")
+    private String trackingNotes;
+
+    @Column(name = "company_career_url", length = 1024)
+    private String companyCareerUrl;
 
     @Column(name = "submission_reference", length = 255)
     private String submissionReference;
@@ -160,6 +181,46 @@ public class JobApplication {
 
     public void setAppliedAt(Instant appliedAt) {
         this.appliedAt = appliedAt;
+    }
+
+    public ApplicationType getApplicationType() {
+        return applicationType;
+    }
+
+    public void setApplicationType(ApplicationType applicationType) {
+        this.applicationType = applicationType == null ? ApplicationType.DIRECT_APPLY : applicationType;
+    }
+
+    public ApplicationTrackingStatus getTrackingStatus() {
+        return trackingStatus;
+    }
+
+    public void setTrackingStatus(ApplicationTrackingStatus trackingStatus) {
+        this.trackingStatus = trackingStatus;
+    }
+
+    public ApplicationMethod getApplicationMethod() {
+        return applicationMethod;
+    }
+
+    public void setApplicationMethod(ApplicationMethod applicationMethod) {
+        this.applicationMethod = applicationMethod;
+    }
+
+    public String getTrackingNotes() {
+        return trackingNotes;
+    }
+
+    public void setTrackingNotes(String trackingNotes) {
+        this.trackingNotes = trackingNotes;
+    }
+
+    public String getCompanyCareerUrl() {
+        return companyCareerUrl;
+    }
+
+    public void setCompanyCareerUrl(String companyCareerUrl) {
+        this.companyCareerUrl = companyCareerUrl;
     }
 
     public String getSubmissionReference() {
