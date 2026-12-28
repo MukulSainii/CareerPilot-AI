@@ -2,6 +2,7 @@ package com.jobagent.service;
 
 import com.jobagent.browser.BrowserAutomationService;
 import com.jobagent.dto.ApplicationResponse;
+import com.jobagent.dto.ApplicationTypeUpdateRequest;
 import com.jobagent.dto.BatchOperationResponse;
 import com.jobagent.dto.BatchPrepareRequest;
 import com.jobagent.dto.MissingFieldDetail;
@@ -15,7 +16,9 @@ import com.jobagent.entity.Resume;
 import com.jobagent.entity.User;
 import com.jobagent.entity.UserPreference;
 import com.jobagent.entity.enums.ApplicationStatus;
+import com.jobagent.entity.enums.ApplicationType;
 import com.jobagent.entity.enums.ApprovalStatus;
+import com.jobagent.exception.ApprovalViolationException;
 import com.jobagent.exception.ResourceNotFoundException;
 import com.jobagent.repository.ApplicationAuditLogRepository;
 import com.jobagent.repository.ApplicationRepository;
@@ -170,6 +173,14 @@ public class ApplicationPreparationService {
         application.setApplicationStatus(ApplicationStatus.PENDING_APPROVAL);
         application.setApprovalStatus(ApprovalStatus.PENDING);
         application.setApplicationVersion(isRePrepare ? existing.getApplicationVersion() + 1 : 1);
+        application.setApplicationType(resolveApplicationType(job, request, existing));
+        if (request.companyCareerUrl() != null && !request.companyCareerUrl().isBlank()) {
+            application.setCompanyCareerUrl(request.companyCareerUrl().trim());
+        } else if (application.getApplicationType() == ApplicationType.EXTERNAL_WEBSITE
+                && (application.getCompanyCareerUrl() == null || application.getCompanyCareerUrl().isBlank())
+                && isExternalJobUrl(job.getJobUrl())) {
+            application.setCompanyCareerUrl(job.getJobUrl().trim());
+        }
         application.setPreparedFields(filledFields);
         application.setMissingFields(missingFields);
 
@@ -269,6 +280,53 @@ public class ApplicationPreparationService {
     }
 
     @Transactional(readOnly = true)
+    public List<ApplicationResponse> listAiQueueApplications() {
+        return applicationRepository
+                .findByApplicationStatusNotAndApplicationTypeNotOrderByUpdatedAtDesc(
+                        ApplicationStatus.APPLIED,
+                        ApplicationType.EXTERNAL_WEBSITE
+                )
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ApplicationResponse> listManualQueueApplications() {
+        return applicationRepository
+                .findByApplicationStatusNotAndApplicationTypeOrderByUpdatedAtDesc(
+                        ApplicationStatus.APPLIED,
+                        ApplicationType.EXTERNAL_WEBSITE
+                )
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    @Transactional
+    public ApplicationResponse updateApplicationType(Long id, ApplicationTypeUpdateRequest request) {
+        JobApplication application = applicationRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Application not found with id: " + id));
+        if (application.getApplicationStatus() == ApplicationStatus.APPLIED) {
+            throw new ApprovalViolationException(
+                    "Cannot change application type after the application has already been submitted.");
+        }
+        ApplicationType previousType = application.getApplicationType();
+        application.setApplicationType(request.applicationType());
+        if (request.companyCareerUrl() != null) {
+            String trimmed = request.companyCareerUrl().trim();
+            application.setCompanyCareerUrl(trimmed.isEmpty() ? null : trimmed);
+        }
+        JobApplication saved = applicationRepository.save(application);
+        auditLogRepository.save(new ApplicationAuditLog(
+                saved,
+                "APPLICATION_TYPE_UPDATED",
+                "Changed application type from " + previousType + " to " + saved.getApplicationType() + "."
+        ));
+        return toResponse(saved);
+    }
+
+    @Transactional(readOnly = true)
     public ApplicationResponse getApplicationById(Long id) {
         JobApplication application = applicationRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Application not found with id: " + id));
@@ -299,13 +357,23 @@ public class ApplicationPreparationService {
                 job.getTitle(),
                 job.getCompanyName(),
                 job.getLocation(),
+                job.getExperienceMin(),
+                job.getExperienceMax(),
+                job.getSalaryMin(),
+                job.getSalaryMax(),
+                job.getJobDescription(),
                 job.getJobUrl(),
+                app.getCompanyCareerUrl(),
                 resume.getId(),
                 resume.getOriginalFileName(),
                 resume.getIsOriginal(),
                 matchScore,
                 app.getApplicationStatus(),
                 app.getApprovalStatus(),
+                app.getApplicationType(),
+                app.getApplicationMethod(),
+                app.getTrackingStatus(),
+                app.getTrackingNotes(),
                 app.getApplicationVersion(),
                 app.getPreparedFields(),
                 app.getMissingFields(),
@@ -316,6 +384,33 @@ public class ApplicationPreparationService {
                 app.getCreatedAt(),
                 app.getUpdatedAt()
         );
+    }
+
+    private ApplicationType resolveApplicationType(Job job, PrepareApplicationRequest request, JobApplication existing) {
+        if (request.applicationType() != null) {
+            return request.applicationType();
+        }
+        if (existing != null && existing.getApplicationType() != null) {
+            return existing.getApplicationType();
+        }
+        if (isExternalJobUrl(job.getJobUrl())) {
+            return ApplicationType.EXTERNAL_WEBSITE;
+        }
+        if (request.screeningQuestions() != null && request.screeningQuestions().stream()
+                .anyMatch(q -> q != null && !q.isBlank()
+                        && STANDARD_SCREENING_FIELDS.stream().noneMatch(s -> s.equalsIgnoreCase(q.trim())))) {
+            return ApplicationType.RECRUITER_QUESTIONS;
+        }
+        return ApplicationType.DIRECT_APPLY;
+    }
+
+    private boolean isExternalJobUrl(String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        String lower = url.trim().toLowerCase();
+        return (lower.startsWith("http://") || lower.startsWith("https://"))
+                && !lower.contains("naukri.com");
     }
 
     private MissingFieldDetail classifyMissingField(String fieldName) {

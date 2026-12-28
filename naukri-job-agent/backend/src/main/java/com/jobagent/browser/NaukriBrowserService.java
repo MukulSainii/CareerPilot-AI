@@ -4,6 +4,7 @@ import com.jobagent.config.BrowserConfig;
 import com.jobagent.dto.JobImportRequest;
 import com.jobagent.dto.JobSearchRequest;
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.util.KeywordMatcher;
 import com.microsoft.playwright.BrowserContext;
 import com.microsoft.playwright.BrowserType;
 import com.microsoft.playwright.ElementHandle;
@@ -22,8 +23,10 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,6 +49,8 @@ public class NaukriBrowserService implements BrowserAutomationService {
     private static final Logger log = LoggerFactory.getLogger(NaukriBrowserService.class);
     private static final int DEFAULT_MAX_RESULTS = 10;
     private static final String NAUKRI_LOGIN_URL = "https://www.naukri.com/nlogin/login";
+    private static final String SKILL_TAGS_SELECTOR = "ul.tags-gt li, ul.tags li, li.tag-li, span.tag-li, a.tag-li";
+    private static final Pattern OVERFLOW_BADGE_PATTERN = Pattern.compile("^\\+\\d+$");
     private static final long LOGIN_WINDOW_MAX_MINUTES = 10L;
     private static final Pattern DAYS_AGO_PATTERN = Pattern.compile("(\\d+)\\+?\\s*day");
 
@@ -171,8 +176,10 @@ public class NaukriBrowserService implements BrowserAutomationService {
                     log.debug("Timed out waiting for job card selector on {}", page.url());
                 }
 
-                List<JobImportRequest> discovered = extractVisibleJobCards(page, request, limit);
-                if (discovered.isEmpty()) {
+                CardExtractionResult extraction = extractVisibleJobCards(
+                        page, request, limit, KeywordMatcher.DEFAULT_REQUIRED_KEYWORD
+                );
+                if (extraction.totalCardsSeen() == 0) {
                     return new BrowserSearchResult(
                             true,
                             "No job listings could be extracted from the current page layout. "
@@ -180,12 +187,22 @@ public class NaukriBrowserService implements BrowserAutomationService {
                             List.of()
                     );
                 }
+                if (extraction.jobs().isEmpty()) {
+                    return new BrowserSearchResult(
+                            false,
+                            "Checked " + extraction.totalCardsSeen() + " job listing(s), but none contained keyword '"
+                                    + KeywordMatcher.DEFAULT_REQUIRED_KEYWORD + "' in description or skills.",
+                            List.of()
+                    );
+                }
 
-                return new BrowserSearchResult(
-                        false,
-                        "Discovered " + discovered.size() + " job listing(s) via permitted browser session.",
-                        discovered
-                );
+                String message = "Discovered " + extraction.jobs().size()
+                        + " job listing(s) matching keyword '" + KeywordMatcher.DEFAULT_REQUIRED_KEYWORD
+                        + "' in description or skills via permitted browser session";
+                if (extraction.filteredOut() > 0) {
+                    message += " (filtered out " + extraction.filteredOut() + " non-matching listing(s))";
+                }
+                return new BrowserSearchResult(false, message + ".", extraction.jobs());
             }
         } catch (PlaywrightException ex) {
             log.warn("Playwright browser search unavailable or blocked: {}", ex.getMessage());
@@ -235,9 +252,18 @@ public class NaukriBrowserService implements BrowserAutomationService {
                 || content.contains("cloudflare");
     }
 
-    private List<JobImportRequest> extractVisibleJobCards(Page page, JobSearchRequest request, int limit) {
+    record CardExtractionResult(List<JobImportRequest> jobs, int totalCardsSeen, int filteredOut) {
+    }
+
+    private CardExtractionResult extractVisibleJobCards(
+            Page page,
+            JobSearchRequest request,
+            int limit,
+            String requiredKeyword) {
         List<JobImportRequest> results = new ArrayList<>();
         List<ElementHandle> cards = page.querySelectorAll("article.jobTuple, div.srp-jobtuple-wrapper");
+        int totalValidCards = 0;
+        int filteredOut = 0;
 
         for (ElementHandle card : cards) {
             if (results.size() >= limit) {
@@ -257,16 +283,23 @@ public class NaukriBrowserService implements BrowserAutomationService {
             String company = safeText(companyEl);
             String url = titleEl.getAttribute("href");
             String location = locationEl != null ? safeText(locationEl) : request.location();
-            String description = descEl != null ? safeText(descEl) : "";
+            String rawDescription = descEl != null ? safeText(descEl) : "";
+            List<String> cardSkills = extractCardSkills(card);
             LocalDate postedDate = parsePostedDate(postedEl != null ? safeText(postedEl) : null);
 
             if (title.isBlank() || company.isBlank()) {
                 continue;
             }
-            if (description.isBlank()) {
-                description = "Imported listing preview for " + title + " at " + company
-                        + ". Open the job URL to paste the full job description for accurate AI analysis.";
+            totalValidCards++;
+
+            if (!KeywordMatcher.matchesKeywordInDescriptionOrSkills(rawDescription, cardSkills, requiredKeyword)) {
+                filteredOut++;
+                log.debug("Skipping listing '{}' at '{}' — missing keyword '{}' in description or skills.",
+                        title, company, requiredKeyword);
+                continue;
             }
+
+            String description = buildDescriptionWithSkills(title, company, rawDescription, cardSkills);
 
             results.add(new JobImportRequest(
                     card.getAttribute("data-job-id"),
@@ -283,7 +316,43 @@ public class NaukriBrowserService implements BrowserAutomationService {
                     JobSource.NAUKRI
             ));
         }
-        return results;
+        return new CardExtractionResult(results, totalValidCards, filteredOut);
+    }
+
+    private List<String> extractCardSkills(ElementHandle card) {
+        List<ElementHandle> skillElements = card.querySelectorAll(SKILL_TAGS_SELECTOR);
+        return normalizeSkillTags(skillElements.stream().map(this::safeText).toList());
+    }
+
+    List<String> normalizeSkillTags(List<String> rawTags) {
+        if (rawTags == null || rawTags.isEmpty()) {
+            return List.of();
+        }
+        Map<String, String> deduplicated = new LinkedHashMap<>();
+        for (String tag : rawTags) {
+            if (tag == null) {
+                continue;
+            }
+            String trimmed = tag.trim();
+            if (trimmed.isEmpty() || trimmed.equals("...") || trimmed.equals("…")
+                    || OVERFLOW_BADGE_PATTERN.matcher(trimmed).matches()) {
+                continue;
+            }
+            deduplicated.putIfAbsent(trimmed.toLowerCase(Locale.ROOT), trimmed);
+        }
+        return new ArrayList<>(deduplicated.values());
+    }
+
+    String buildDescriptionWithSkills(String title, String company, String rawDescription, List<String> cardSkills) {
+        String base = rawDescription == null ? "" : rawDescription.trim();
+        if (base.isEmpty()) {
+            base = "Imported listing preview for " + title + " at " + company
+                    + ". Open the job URL to paste the full job description for accurate AI analysis.";
+        }
+        if (cardSkills != null && !cardSkills.isEmpty()) {
+            return base + "\nSkills: " + String.join(", ", cardSkills);
+        }
+        return base;
     }
 
     LocalDate parsePostedDate(String rawText) {

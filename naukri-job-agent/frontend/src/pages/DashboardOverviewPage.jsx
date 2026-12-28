@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { Link as RouterLink } from 'react-router-dom';
 import {
   Alert,
   Box,
@@ -19,6 +20,7 @@ import RefreshIcon from '@mui/icons-material/Refresh';
 import SecurityIcon from '@mui/icons-material/Security';
 import StorageIcon from '@mui/icons-material/Storage';
 import ApiIcon from '@mui/icons-material/Api';
+import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 import { fetchHealthStatus } from '../services/healthService';
 import { fetchDashboardSummary } from '../services/dashboardService';
 
@@ -33,6 +35,7 @@ const IMPLEMENTATION_PHASES = [
   { number: 8, title: 'Human Approval Workflow', status: 'COMPLETED' },
   { number: 9, title: 'Application Tracker & CSV Export', status: 'COMPLETED' },
   { number: 10, title: 'Integration & Final Testing', status: 'COMPLETED' },
+  { number: 12, title: 'Applied Jobs & Status Tracking', status: 'COMPLETED' },
 ];
 
 function DashboardOverviewPage() {
@@ -83,14 +86,16 @@ function DashboardOverviewPage() {
           <Grid size={{ xs: 12 }}>
             <Grid container spacing={2}>
               {[
-                { label: 'Total Jobs Found', value: summary.totalJobsFound, color: 'primary.main' },
-                { label: `Matching (>= ${summary.minimumMatchScore}%)`, value: summary.matchingJobs, color: 'success.main' },
-                { label: 'Shortlisted', value: summary.shortlistedJobs, color: 'secondary.main' },
-                { label: 'Pending Approvals', value: summary.pendingApprovals, color: 'warning.main' },
-                { label: 'Submitted', value: summary.applicationsSubmitted, color: 'success.dark' },
-                { label: 'Resumes Stored', value: summary.totalResumes, color: 'text.primary' },
+                { label: 'Total Jobs Found', value: summary.totalJobsFound ?? 0, color: 'primary.main' },
+                { label: 'Pending AI Applications', value: summary.pendingAiApplications ?? summary.pendingApprovals ?? 0, color: 'warning.main' },
+                { label: 'Manual Applications Pending', value: summary.manualApplicationsPending ?? 0, color: 'info.main' },
+                { label: 'Successfully Applied', value: summary.successfullyApplied ?? summary.applicationsSubmitted ?? 0, color: 'success.main' },
+                { label: 'Shortlisted', value: summary.trackingShortlisted ?? 0, color: 'secondary.main' },
+                { label: 'Interviews Scheduled', value: summary.interviewsScheduled ?? 0, color: 'warning.dark' },
+                { label: 'Offers Received', value: summary.offersReceived ?? 0, color: 'success.dark' },
+                { label: 'Rejected', value: summary.trackingRejected ?? 0, color: 'error.main' },
               ].map((stat) => (
-                <Grid size={{ xs: 6, sm: 4, md: 2 }} key={stat.label}>
+                <Grid size={{ xs: 6, sm: 4, md: 3 }} key={stat.label}>
                   <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
                     <CardContent sx={{ textAlign: 'center', py: 2 }}>
                       <Typography variant="h4" fontWeight={700} sx={{ color: stat.color }}>
@@ -104,6 +109,42 @@ function DashboardOverviewPage() {
                 </Grid>
               ))}
             </Grid>
+
+            <Paper elevation={0} sx={{ mt: 2, p: 2, border: '1px solid', borderColor: 'divider' }}>
+              <Stack
+                direction={{ xs: 'column', sm: 'row' }}
+                spacing={2}
+                sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', sm: 'center' } }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  Additional metrics: <strong>{summary.matchingJobs ?? 0}</strong> matching (&ge;{' '}
+                  {summary.minimumMatchScore ?? 70}%),{' '}
+                  <strong>{summary.failedApplications ?? 0}</strong> failed applications,{' '}
+                  <strong>{summary.totalResumes ?? 0}</strong> resumes stored.
+                </Typography>
+                <Stack direction="row" spacing={1}>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    component={RouterLink}
+                    to="/applications"
+                    endIcon={<ArrowForwardIcon />}
+                  >
+                    Pending Queues
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="success"
+                    component={RouterLink}
+                    to="/applied-jobs"
+                    endIcon={<ArrowForwardIcon />}
+                  >
+                    Applied Jobs
+                  </Button>
+                </Stack>
+              </Stack>
+            </Paper>
           </Grid>
         )}
 
@@ -213,8 +254,7 @@ function DashboardOverviewPage() {
                     <Typography fontWeight={500}>Flyway (validate mode)</Typography>
                   </Stack>
                   <Typography variant="body2" color="text.secondary" pt={0.5}>
-                    All 8 core tables are migrated via Flyway (V1–V3) with default job preferences
-                    seeded.
+                    Core tables and application tracking history are managed via Flyway (V1–V6).
                   </Typography>
                 </Stack>
               )}

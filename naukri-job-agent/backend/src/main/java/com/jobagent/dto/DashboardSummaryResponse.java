@@ -8,6 +8,14 @@ public record DashboardSummaryResponse(
         long applicationsSubmitted,
         long rejectedApplications,
         long totalResumes,
-        int minimumMatchScore
+        int minimumMatchScore,
+        long pendingAiApplications,
+        long manualApplicationsPending,
+        long successfullyApplied,
+        long trackingShortlisted,
+        long interviewsScheduled,
+        long offersReceived,
+        long trackingRejected,
+        long failedApplications
 ) {
 }

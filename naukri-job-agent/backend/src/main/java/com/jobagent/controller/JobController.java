@@ -1,6 +1,8 @@
 package com.jobagent.controller;
 
 import com.jobagent.browser.BrowserAutomationService.ManualLoginResult;
+import com.jobagent.dto.BatchDeleteJobsRequest;
+import com.jobagent.dto.BatchDeleteResponse;
 import com.jobagent.dto.JobImportRequest;
 import com.jobagent.dto.JobResponse;
 import com.jobagent.dto.JobSearchRequest;
@@ -10,6 +12,7 @@ import com.jobagent.service.JobSearchService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -62,5 +65,17 @@ public class JobController {
     @GetMapping("/{id}")
     public ResponseEntity<JobResponse> getJob(@PathVariable Long id) {
         return ResponseEntity.ok(jobSearchService.getJobById(id));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteJob(@PathVariable Long id) {
+        jobSearchService.deleteJob(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/batch-delete")
+    public ResponseEntity<BatchDeleteResponse> deleteJobsBatch(
+            @Valid @RequestBody BatchDeleteJobsRequest request) {
+        return ResponseEntity.ok(jobSearchService.deleteJobsBatch(request.jobIds()));
     }
 }
