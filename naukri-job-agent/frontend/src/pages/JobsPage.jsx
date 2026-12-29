@@ -167,13 +167,26 @@ function JobsPage() {
 
   const isLinkedInMode = filters.source === 'LINKEDIN';
   const appsByJobId = useMemo(() => getLatestApplicationsByJobMap(applications), [applications]);
+  const appliedJobIds = useMemo(() => {
+    const ids = new Set();
+    Object.values(appsByJobId).forEach((app) => {
+      if (app?.jobId != null && app.applicationStatus === 'APPLIED') {
+        ids.add(app.jobId);
+      }
+    });
+    return ids;
+  }, [appsByJobId]);
+  const visibleLinkedInOpportunities = useMemo(
+    () => linkedInOpportunities.filter((opp) => !(opp.jobId && appliedJobIds.has(opp.jobId))),
+    [linkedInOpportunities, appliedJobIds]
+  );
   const paginatedLinkedInOpportunities = useMemo(
     () =>
-      linkedInOpportunities.slice(
+      visibleLinkedInOpportunities.slice(
         linkedInPage * linkedInRowsPerPage,
         linkedInPage * linkedInRowsPerPage + linkedInRowsPerPage
       ),
-    [linkedInOpportunities, linkedInPage, linkedInRowsPerPage]
+    [visibleLinkedInOpportunities, linkedInPage, linkedInRowsPerPage]
   );
   const linkedInOppByJobId = useMemo(() => {
     const map = {};
@@ -249,9 +262,9 @@ function JobsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
-  // Apply client-side refinement filters & sorting
+  // Apply client-side refinement filters & sorting (exclude already-applied jobs — they live on Applied Jobs)
   const processedJobs = useMemo(() => {
-    let list = [...jobs];
+    let list = jobs.filter((j) => !appliedJobIds.has(j.id));
 
     if (clientFilters.company.trim()) {
       const c = clientFilters.company.trim().toLowerCase();
@@ -295,7 +308,7 @@ function JobsPage() {
     });
 
     return list;
-  }, [jobs, clientFilters, sortBy, analysesByJobId, appsByJobId]);
+  }, [jobs, appliedJobIds, clientFilters, sortBy, analysesByJobId, appsByJobId]);
 
   const paginatedJobs = useMemo(
     () => processedJobs.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
@@ -1013,7 +1026,7 @@ function JobsPage() {
             <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
               <WorkOutlineOutlinedIcon color="info" fontSize="small" />
               <Typography variant="h6" fontWeight={700}>
-                LinkedIn Hiring Opportunities ({linkedInOpportunities.length})
+                LinkedIn Hiring Opportunities ({visibleLinkedInOpportunities.length})
               </Typography>
             </Stack>
             <Typography variant="caption" color="text.secondary">
@@ -1037,12 +1050,12 @@ function JobsPage() {
                 onPrepareApplication={handlePrepareLinkedInOpp}
                 onDelete={(opp) => setDeleteTarget({ mode: 'linkedin', opportunity: opp })}
               />
-              {linkedInOpportunities.length > 0 && (
+              {visibleLinkedInOpportunities.length > 0 && (
                 <>
                   <Divider />
                   <TablePagination
                     component="div"
-                    count={linkedInOpportunities.length}
+                    count={visibleLinkedInOpportunities.length}
                     page={linkedInPage}
                     onPageChange={(_, nextPage) => setLinkedInPage(nextPage)}
                     rowsPerPage={linkedInRowsPerPage}

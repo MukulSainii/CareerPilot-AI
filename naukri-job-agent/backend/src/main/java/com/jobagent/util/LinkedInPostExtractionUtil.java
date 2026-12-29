@@ -35,6 +35,18 @@ public final class LinkedInPostExtractionUtil {
     private static final Pattern STRICT_EMAIL_PATTERN = Pattern.compile(
             "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,10}$"
     );
+    private static final Pattern DOUBLED_EMAIL_PATTERN = Pattern.compile(
+            "\\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,10})\\1\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern MORE_RELEVANT_HEADING = Pattern.compile("^#{1,3}\\s*more relevant posts\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SIGN_IN_COMMENT_BAR = Pattern.compile("^to view or add a comment,\\s*sign in\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern REPORT_THIS_POST = Pattern.compile("^[+*\\s]*report this post\\s*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ENGAGEMENT_BAR = Pattern.compile("^like\\s+comment\\b.*$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern BOILERPLATE_CHROME = Pattern.compile(
+            "^(agree\\s*&\\s*join linkedin|by clicking continue to join or sign in.*|view profile for .*|#cfbr)\\s*$",
+            Pattern.CASE_INSENSITIVE
+    );
 
     private LinkedInPostExtractionUtil() {
     }
@@ -191,7 +203,8 @@ public final class LinkedInPostExtractionUtil {
         if (text == null || text.isBlank()) {
             return null;
         }
-        Matcher matcher = EMAIL_PATTERN.matcher(text);
+        String deduped = deduplicateRepeatedEmails(text);
+        Matcher matcher = EMAIL_PATTERN.matcher(deduped);
         while (matcher.find()) {
             String candidate = matcher.group().trim();
             // Strip trailing punctuation if captured
@@ -203,6 +216,108 @@ public final class LinkedInPostExtractionUtil {
             }
         }
         return null;
+    }
+
+    /**
+     * Fixes doubled email artifacts produced when LinkedIn/Tavily flatten mailto anchor text
+     * (e.g., "hr@company.comhr@company.com" -> "hr@company.com").
+     */
+    public static String deduplicateRepeatedEmails(String text) {
+        if (text == null || text.isBlank()) {
+            return text;
+        }
+        return DOUBLED_EMAIL_PATTERN.matcher(text).replaceAll("$1");
+    }
+
+    /**
+     * Strips LinkedIn page chrome, comment sections, and trailing "More Relevant Posts"
+     * belonging to OTHER recruiters so only the primary post body is kept for display,
+     * contact extraction, and AI analysis.
+     */
+    public static String cleanPrimaryPostContent(String rawContent) {
+        if (rawContent == null || rawContent.isBlank()) {
+            return rawContent;
+        }
+        String normalized = deduplicateRepeatedEmails(rawContent.replace("\r\n", "\n").replace("\r", "\n"));
+        // Fast path: if no known LinkedIn noise markers appear, return normalized text untouched
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!lower.contains("more relevant posts")
+                && !lower.contains("to view or add a comment, sign in")
+                && !lower.contains("report this post")
+                && !lower.contains("agree & join linkedin")
+                && !lower.contains("#cfbr")) {
+            return normalized.trim();
+        }
+
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder out = new StringBuilder();
+        boolean bodyStarted = false;
+        int bodyChars = 0;
+
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String trimmed = line.trim();
+
+            if (trimmed.isEmpty()) {
+                if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') {
+                    out.append('\n');
+                } else if (bodyStarted && !out.toString().endsWith("\n\n")) {
+                    out.append('\n');
+                }
+                continue;
+            }
+
+            // Skip LinkedIn header/footer chrome
+            if (BOILERPLATE_CHROME.matcher(trimmed).matches()) {
+                if (bodyStarted && trimmed.equalsIgnoreCase("#cfbr")) {
+                    break;
+                }
+                continue;
+            }
+
+            // Stop when trailing comments / engagement / other recruiters' posts begin
+            if (bodyStarted && (SIGN_IN_COMMENT_BAR.matcher(trimmed).matches()
+                    || MORE_RELEVANT_HEADING.matcher(trimmed).matches()
+                    || REPORT_THIS_POST.matcher(trimmed).matches()
+                    || ENGAGEMENT_BAR.matcher(trimmed).matches())) {
+                break;
+            }
+
+            // Handle inline trailing "To view or add a comment, sign in" on the same line as text
+            if (bodyStarted) {
+                int inlineIdx = trimmed.toLowerCase(Locale.ROOT).indexOf("to view or add a comment, sign in");
+                if (inlineIdx > 0) {
+                    String before = trimmed.substring(0, inlineIdx).replace("[...]", "").trim();
+                    if (!before.isEmpty()) {
+                        out.append(before).append('\n');
+                    }
+                    break;
+                }
+            }
+
+            // Skip leading heading/chrome lines before the actual post body begins
+            if (!bodyStarted && (MORE_RELEVANT_HEADING.matcher(trimmed).matches()
+                    || SIGN_IN_COMMENT_BAR.matcher(trimmed).matches()
+                    || REPORT_THIS_POST.matcher(trimmed).matches()
+                    || ENGAGEMENT_BAR.matcher(trimmed).matches())) {
+                continue;
+            }
+
+            // First line (page title) or markdown heading (# Topic / # Author's Post) is header, not body
+            boolean isHeaderLine = (i == 0 && trimmed.contains("|"))
+                    || (trimmed.startsWith("# ") && bodyChars == 0);
+
+            out.append(trimmed).append('\n');
+            if (!isHeaderLine) {
+                bodyChars += trimmed.length();
+                if (bodyChars >= 40) {
+                    bodyStarted = true;
+                }
+            }
+        }
+
+        String result = out.toString().replaceAll("\\n{3,}", "\n\n").trim();
+        return result.isEmpty() ? normalized.trim() : result;
     }
 
     public static boolean isValidPhone(String phone) {

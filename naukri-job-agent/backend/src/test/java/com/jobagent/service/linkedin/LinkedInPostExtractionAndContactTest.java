@@ -165,4 +165,75 @@ class LinkedInPostExtractionAndContactTest {
         assertThat(checker.classifyResponse(503, null))
                 .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNKNOWN);
     }
+
+    @Test
+    void stripsTrailingMoreRelevantPostsAndDeduplicatesDoubledEmails() {
+        String rawBhavana = """
+                Java Backend Developer Job Openings PAN India | Bhavana Bagde posted on the topic | LinkedIn
+                # Java Backend Developer Job Openings PAN India
+                ## More Relevant Posts
+                To view or add a comment, sign in
+
+                We're Hiring: Java Full Stack Development Lead
+                Location: Pune (Onsite)
+                Experience: 5+ Years
+                Share resumes at hrrecruiter@magnify360solutions.comhrrecruiter@magnify360solutions.com
+                #Hiring #JavaDeveloper #PuneJobs
+
+                To view or add a comment, sign in
+
+                WE ARE HIRING | JAVA BACKEND DEVELOPERS
+                Experience: 7-10+ Years
+                Locations: Hyderabad | Bangalore | Chennai | Pune
+                preethi.kumar@harjai.com
+
+                To view or add a comment, sign in
+                """;
+
+        String cleaned = LinkedInPostExtractionUtil.cleanPrimaryPostContent(rawBhavana);
+        assertThat(cleaned).contains("Java Full Stack Development Lead");
+        assertThat(cleaned).contains("hrrecruiter@magnify360solutions.com");
+        assertThat(cleaned).doesNotContain("hrrecruiter@magnify360solutions.comhrrecruiter@magnify360solutions.com");
+        assertThat(cleaned).doesNotContain("preethi.kumar@harjai.com");
+        assertThat(cleaned).doesNotContain("WE ARE HIRING | JAVA BACKEND DEVELOPERS");
+        assertThat(cleaned).doesNotContain("More Relevant Posts");
+        assertThat(LinkedInPostExtractionUtil.extractFirstPublicEmail(cleaned))
+                .isEqualTo("hrrecruiter@magnify360solutions.com");
+
+        String rawAlbireo = """
+                #java #fullstack #hiring | Dhruv Gupta
+                # Dhruv Gupta's Post
+                ## More Relevant Posts
+                We're hiring! Java Full Stack Developer - Pan India Experience: 3-12 years Send your resume to: Jagmohan@albireorecruiters.in
+
+                  Like   Comment
+
+                  To view or add a comment, sign in
+                * Shagun Srivastava
+                  + Report this post
+                Another completely unrelated post here.
+                """;
+
+        String cleanedAlbireo = LinkedInPostExtractionUtil.cleanPrimaryPostContent(rawAlbireo);
+        assertThat(cleanedAlbireo).contains("Jagmohan@albireorecruiters.in");
+        assertThat(cleanedAlbireo).doesNotContain("Shagun Srivastava");
+        assertThat(cleanedAlbireo).doesNotContain("Another completely unrelated post");
+
+        String rawLacento = """
+                Angular + SQL Developer Job at Lacento Technologies | Lacento Technologies posted on the topic | LinkedIn
+                DM us or send your resume to ranjani@lacentotechnologies.com for Bengaluru/Mumbai roles.
+                #CFBR
+
+                Interested | Immediate Joiner | 5 YOE
+                """;
+
+        String cleanedLacento = LinkedInPostExtractionUtil.cleanPrimaryPostContent(rawLacento);
+        assertThat(cleanedLacento).contains("ranjani@lacentotechnologies.com");
+        assertThat(cleanedLacento).doesNotContain("Immediate Joiner");
+
+        var provider = new AuthorizedSearchApiLinkedInProvider("none", "", "", "", "", 5000);
+        assertThat(provider.extractAuthorFromTitle(
+                "Java Backend Developer Job Openings PAN India | Bhavana Bagde posted on the topic | LinkedIn"))
+                .isEqualTo("Bhavana Bagde");
+    }
 }

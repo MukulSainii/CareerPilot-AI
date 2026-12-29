@@ -21,6 +21,7 @@ import com.jobagent.repository.JobRepository;
 import com.jobagent.repository.UserPreferenceRepository;
 import com.jobagent.repository.UserRepository;
 import com.jobagent.util.KeywordMatcher;
+import com.jobagent.util.LinkedInPostExtractionUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -400,6 +401,9 @@ public class JobSearchService {
     }
 
     private JobResponse toResponse(Job job, List<String> configuredSkills) {
+        String description = job.getSource() == JobSource.LINKEDIN
+                ? LinkedInPostExtractionUtil.cleanPrimaryPostContent(job.getJobDescription())
+                : job.getJobDescription();
         return new JobResponse(
                 job.getId(),
                 job.getExternalJobId(),
@@ -410,11 +414,11 @@ public class JobSearchService {
                 job.getExperienceMax(),
                 job.getSalaryMin(),
                 job.getSalaryMax(),
-                job.getJobDescription(),
+                description,
                 job.getJobUrl(),
                 job.getPostedDate(),
                 job.getSource(),
-                extractSkillsFromDescription(job.getJobDescription(), configuredSkills),
+                extractSkillsFromDescription(description, configuredSkills),
                 job.getCreatedAt()
         );
     }
