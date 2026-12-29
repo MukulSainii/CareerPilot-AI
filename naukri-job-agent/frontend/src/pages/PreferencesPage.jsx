@@ -9,6 +9,7 @@ import {
   Divider,
   FormControlLabel,
   Grid,
+  MenuItem,
   Stack,
   Switch,
   TextField,
@@ -17,6 +18,7 @@ import {
 import SaveIcon from '@mui/icons-material/Save';
 import TuneIcon from '@mui/icons-material/Tune';
 import { fetchPreferences, updatePreferences } from '../services/dashboardService';
+import LoadingState from '../components/LoadingState';
 
 function PreferencesPage() {
   const [targetRolesText, setTargetRolesText] = useState('');
@@ -30,6 +32,8 @@ function PreferencesPage() {
   const [currentCtc, setCurrentCtc] = useState('');
   const [expectedCtc, setExpectedCtc] = useState('');
   const [phone, setPhone] = useState('');
+  const [employmentType, setEmploymentType] = useState('');
+  const [workMode, setWorkMode] = useState('');
   const [savedProfileAnswers, setSavedProfileAnswers] = useState({});
 
   const [loading, setLoading] = useState(true);
@@ -55,6 +59,8 @@ function PreferencesPage() {
       setCurrentCtc(saved['Current CTC'] || '');
       setExpectedCtc(saved['Expected CTC'] || '');
       setPhone(saved['Phone'] || '');
+      setEmploymentType(saved['Employment Type'] || '');
+      setWorkMode(saved['Work Mode'] || '');
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to load preferences.');
     } finally {
@@ -79,14 +85,16 @@ function PreferencesPage() {
     setSuccess(null);
     try {
       const updatedAnswers = { ...savedProfileAnswers };
-      if (noticePeriod.trim()) updatedAnswers['Notice Period'] = noticePeriod.trim();
-      else delete updatedAnswers['Notice Period'];
-      if (currentCtc.trim()) updatedAnswers['Current CTC'] = currentCtc.trim();
-      else delete updatedAnswers['Current CTC'];
-      if (expectedCtc.trim()) updatedAnswers['Expected CTC'] = expectedCtc.trim();
-      else delete updatedAnswers['Expected CTC'];
-      if (phone.trim()) updatedAnswers['Phone'] = phone.trim();
-      else delete updatedAnswers['Phone'];
+      const assign = (key, val) => {
+        if (val && val.trim()) updatedAnswers[key] = val.trim();
+        else delete updatedAnswers[key];
+      };
+      assign('Notice Period', noticePeriod);
+      assign('Current CTC', currentCtc);
+      assign('Expected CTC', expectedCtc);
+      assign('Phone', phone);
+      assign('Employment Type', employmentType);
+      assign('Work Mode', workMode);
 
       await updatePreferences({
         targetRoles: splitCsv(targetRolesText),
@@ -109,35 +117,34 @@ function PreferencesPage() {
 
   if (loading) {
     return (
-      <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 6 }}>
-        <CircularProgress size={24} />
-        <Typography color="text.secondary">Loading preferences...</Typography>
-      </Stack>
+      <Card>
+        <LoadingState variant="table" rows={6} />
+      </Card>
     );
   }
 
   return (
-    <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-      <CardContent>
-        <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1 }}>
+    <Card>
+      <CardContent sx={{ p: 3 }}>
+        <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', mb: 0.75 }}>
           <TuneIcon color="primary" />
-          <Typography variant="h6" fontWeight={600}>
+          <Typography variant="h5" fontWeight={700}>
             Job Search & Matching Preferences
           </Typography>
         </Stack>
-        <Typography variant="body2" color="text.secondary" mb={2}>
-          Stored in MySQL and used across job search defaults, deterministic match scoring, and
-          resume customization thresholds.
+        <Typography variant="body2" color="text.secondary" mb={2.5}>
+          Persisted in MySQL and used across job search defaults, AI match scoring, resume
+          customization thresholds, and automatic form field preparation.
         </Typography>
         <Divider sx={{ mb: 3 }} />
 
         {error && (
-          <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>
+          <Alert severity="error" sx={{ mb: 2.5 }} onClose={() => setError(null)}>
             {error}
           </Alert>
         )}
         {success && (
-          <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess(null)}>
+          <Alert severity="success" sx={{ mb: 2.5 }} onClose={() => setSuccess(null)}>
             {success}
           </Alert>
         )}
@@ -146,7 +153,7 @@ function PreferencesPage() {
           <Grid container spacing={2.5}>
             <Grid size={{ xs: 12 }}>
               <TextField
-                label="Target Roles (comma-separated)"
+                label="Target Roles / Job Titles (comma-separated)"
                 required
                 fullWidth
                 value={targetRolesText}
@@ -197,7 +204,7 @@ function PreferencesPage() {
             </Grid>
             <Grid size={{ xs: 12, sm: 4 }}>
               <TextField
-                label="Minimum Match Score (%)"
+                label="Minimum AI Match Score (%)"
                 type="number"
                 required
                 fullWidth
@@ -206,9 +213,40 @@ function PreferencesPage() {
                 onChange={(e) => setMinimumMatchScore(e.target.value)}
               />
             </Grid>
+
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField
+                select
+                label="Preferred Employment Type"
+                fullWidth
+                value={employmentType}
+                onChange={(e) => setEmploymentType(e.target.value)}
+              >
+                <MenuItem value="">Any</MenuItem>
+                <MenuItem value="Full-time">Full-time</MenuItem>
+                <MenuItem value="Part-time">Part-time</MenuItem>
+                <MenuItem value="Contract">Contract</MenuItem>
+                <MenuItem value="Internship">Internship</MenuItem>
+              </TextField>
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <TextField
+                select
+                label="Preferred Work Mode"
+                fullWidth
+                value={workMode}
+                onChange={(e) => setWorkMode(e.target.value)}
+              >
+                <MenuItem value="">Any</MenuItem>
+                <MenuItem value="Remote">Remote</MenuItem>
+                <MenuItem value="Hybrid">Hybrid</MenuItem>
+                <MenuItem value="On-site">On-site</MenuItem>
+              </TextField>
+            </Grid>
+
             <Grid size={{ xs: 12 }}>
               <Divider sx={{ my: 1 }} />
-              <Typography variant="subtitle1" fontWeight={600} gutterBottom>
+              <Typography variant="subtitle1" fontWeight={700} gutterBottom>
                 Saved Auto-Fill Profile Answers (Reused Across All Future Jobs)
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 2 }}>
@@ -236,7 +274,7 @@ function PreferencesPage() {
                 </Grid>
                 <Grid size={{ xs: 12, sm: 3 }}>
                   <TextField
-                    label="Expected CTC"
+                    label="Expected Salary / CTC"
                     placeholder="e.g. 18 LPA"
                     fullWidth
                     value={expectedCtc}

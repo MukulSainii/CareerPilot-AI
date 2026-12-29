@@ -1,13 +1,25 @@
 import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { vi, describe, it, expect } from 'vitest';
+import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { ThemeModeProvider } from '../contexts/ThemeContext';
 import App from '../App.jsx';
 import * as healthService from '../services/healthService';
 import * as dashboardService from '../services/dashboardService';
+import * as jobService from '../services/jobService';
+import * as applicationService from '../services/applicationService';
+import * as resumeService from '../services/resumeService';
 
-describe('App Dashboard', () => {
-  it('renders backend and database status from /api/health', async () => {
+describe('CareerPilot-AI App Dashboard', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(jobService, 'fetchJobs').mockResolvedValue([]);
+    vi.spyOn(jobService, 'fetchAnalyses').mockResolvedValue([]);
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([]);
+    vi.spyOn(resumeService, 'fetchResumes').mockResolvedValue([]);
+  });
+
+  it('renders CareerPilot-AI shell, sidebar items, and backend status from /api/health', async () => {
     vi.spyOn(healthService, 'fetchHealthStatus').mockResolvedValue({
       status: 'UP',
       service: 'naukri-job-agent-backend',
@@ -28,14 +40,15 @@ describe('App Dashboard', () => {
     });
 
     render(
-      <MemoryRouter initialEntries={['/']}>
-        <App />
-      </MemoryRouter>
+      <ThemeModeProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <App />
+        </MemoryRouter>
+      </ThemeModeProvider>
     );
 
-    expect(
-      screen.getByText('AI-Powered Naukri Job Application Agent')
-    ).toBeInTheDocument();
+    expect(screen.getAllByText('CareerPilot-AI').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Welcome back!')).toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText('naukri-job-agent-backend')).toBeInTheDocument();

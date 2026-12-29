@@ -1,12 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Alert,
   Box,
   Button,
   Card,
   CardContent,
-  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -18,27 +17,23 @@ import {
   IconButton,
   Link,
   MenuItem,
-  Paper,
+  Pagination,
   Stack,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
+  TablePagination,
   TextField,
-  Tooltip,
+  ToggleButton,
+  ToggleButtonGroup,
   Typography,
 } from '@mui/material';
 import AddIcon from '@mui/icons-material/Add';
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import CloseIcon from '@mui/icons-material/Close';
 import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
+import GridViewOutlinedIcon from '@mui/icons-material/GridViewOutlined';
 import LoginIcon from '@mui/icons-material/Login';
-import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import SearchIcon from '@mui/icons-material/Search';
-import VisibilityIcon from '@mui/icons-material/Visibility';
+import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
 import WorkOutlineOutlinedIcon from '@mui/icons-material/WorkOutlineOutlined';
 import {
   analyzeJob,
@@ -50,7 +45,21 @@ import {
   openBrowserLogin,
   searchJobs,
 } from '../services/jobService';
-import { batchPrepareApplications, prepareApplication } from '../services/applicationService';
+import {
+  batchPrepareApplications,
+  fetchApplications,
+  prepareApplication,
+} from '../services/applicationService';
+import { useAppData } from '../contexts/AppDataContext';
+import JobCard from '../components/JobCard';
+import JobTable from '../components/JobTable';
+import MatchScoreIndicator from '../components/MatchScoreIndicator';
+import StatusBadge from '../components/StatusBadge';
+import ConfirmationDialog from '../components/ConfirmationDialog';
+import EmptyState from '../components/EmptyState';
+import LoadingState from '../components/LoadingState';
+import { getLatestApplicationsByJobMap } from '../utils/analyticsHelpers';
+import { formatExperience, formatSalary, isExternalJob } from '../utils/applicationFormatters';
 
 const EMPTY_IMPORT_FORM = {
   title: '',
@@ -66,35 +75,40 @@ const EMPTY_IMPORT_FORM = {
   jobDescription: '',
 };
 
+const EMPTY_FILTERS = {
+  title: '',
+  location: '',
+  experience: '',
+  source: '',
+  postedWithinDays: '',
+};
+
 function JobsPage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { refreshShellData } = useAppData();
+
   const [jobs, setJobs] = useState([]);
+  const [applications, setApplications] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [infoMessage, setInfoMessage] = useState(null);
-  const [filters, setFilters] = useState({
-    title: '',
-    location: '',
-    experience: '',
-    source: '',
-    postedWithinDays: '',
+
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [clientFilters, setClientFilters] = useState({
+    company: '',
+    skill: '',
+    minSalary: '',
+    minMatch: '',
+    applicationType: '',
   });
+  const [sortBy, setSortBy] = useState('newest');
+  const [viewMode, setViewMode] = useState('table');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
+
   const [searching, setSearching] = useState(false);
   const [openingLogin, setOpeningLogin] = useState(false);
-
-  const handleManualLogin = async () => {
-    setOpeningLogin(true);
-    setError(null);
-    setInfoMessage(null);
-    try {
-      const result = await openBrowserLogin();
-      setInfoMessage(result.message);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Could not open manual login browser.');
-    } finally {
-      setOpeningLogin(false);
-    }
-  };
 
   const [importOpen, setImportOpen] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -112,14 +126,118 @@ function JobsPage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
-  const allJobsSelected = jobs.length > 0 && selectedJobIds.length === jobs.length;
-  const someJobsSelected = selectedJobIds.length > 0 && selectedJobIds.length < jobs.length;
+  const appsByJobId = useMemo(() => getLatestApplicationsByJobMap(applications), [applications]);
+
+  const loadJobs = useCallback(
+    async (activeFilters = EMPTY_FILTERS) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [jobsData, analysesData, appsData] = await Promise.all([
+          fetchJobs(activeFilters),
+          fetchAnalyses().catch(() => []),
+          fetchApplications().catch(() => []),
+        ]);
+        const normalizedJobs = Array.isArray(jobsData) ? jobsData : [];
+        setJobs(normalizedJobs);
+        setApplications(Array.isArray(appsData) ? appsData : []);
+        setSelectedJobIds((prev) =>
+          prev.filter((id) => normalizedJobs.some((j) => j.id === id))
+        );
+        const mapped = {};
+        if (Array.isArray(analysesData)) {
+          analysesData.forEach((item) => {
+            if (!mapped[item.jobId]) {
+              mapped[item.jobId] = item;
+            }
+          });
+        }
+        setAnalysesByJobId(mapped);
+        setPage(0);
+      } catch (err) {
+        setError(err.response?.data?.message || err.message || 'Failed to load jobs.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    const query = searchParams.get('q') || '';
+    if (query) {
+      const next = { ...EMPTY_FILTERS, title: query };
+      setFilters(next);
+      loadJobs(next);
+    } else {
+      loadJobs(EMPTY_FILTERS);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  // Apply client-side refinement filters & sorting
+  const processedJobs = useMemo(() => {
+    let list = [...jobs];
+
+    if (clientFilters.company.trim()) {
+      const c = clientFilters.company.trim().toLowerCase();
+      list = list.filter((j) => (j.companyName || '').toLowerCase().includes(c));
+    }
+    if (clientFilters.skill.trim()) {
+      const s = clientFilters.skill.trim().toLowerCase();
+      list = list.filter(
+        (j) =>
+          (j.extractedSkills || []).some((sk) => sk.toLowerCase().includes(s)) ||
+          (j.jobDescription || '').toLowerCase().includes(s)
+      );
+    }
+    if (clientFilters.minSalary !== '') {
+      const minSal = Number(clientFilters.minSalary);
+      if (Number.isFinite(minSal) && minSal > 0) {
+        list = list.filter((j) => (j.salaryMax ?? j.salaryMin ?? 0) >= minSal);
+      }
+    }
+    if (clientFilters.minMatch !== '') {
+      const minM = Number(clientFilters.minMatch);
+      list = list.filter((j) => (analysesByJobId[j.id]?.matchScore ?? -1) >= minM);
+    }
+    if (clientFilters.applicationType === 'AI_APPLY') {
+      list = list.filter((j) => !isExternalJob(j, appsByJobId[j.id]));
+    } else if (clientFilters.applicationType === 'EXTERNAL') {
+      list = list.filter((j) => isExternalJob(j, appsByJobId[j.id]));
+    }
+
+    list.sort((a, b) => {
+      if (sortBy === 'match_desc') {
+        return (analysesByJobId[b.id]?.matchScore ?? -1) - (analysesByJobId[a.id]?.matchScore ?? -1);
+      }
+      if (sortBy === 'salary_desc') {
+        return (b.salaryMax ?? b.salaryMin ?? 0) - (a.salaryMax ?? a.salaryMin ?? 0);
+      }
+      if (sortBy === 'title_asc') {
+        return (a.title || '').localeCompare(b.title || '');
+      }
+      return new Date(b.createdAt || b.postedDate || 0) - new Date(a.createdAt || a.postedDate || 0);
+    });
+
+    return list;
+  }, [jobs, clientFilters, sortBy, analysesByJobId, appsByJobId]);
+
+  const paginatedJobs = useMemo(
+    () => processedJobs.slice(page * rowsPerPage, page * rowsPerPage + rowsPerPage),
+    [processedJobs, page, rowsPerPage]
+  );
+
+  const allJobsSelected =
+    processedJobs.length > 0 && processedJobs.every((j) => selectedJobIds.includes(j.id));
+  const someJobsSelected =
+    processedJobs.some((j) => selectedJobIds.includes(j.id)) && !allJobsSelected;
 
   const toggleSelectAllJobs = () => {
     if (allJobsSelected) {
       setSelectedJobIds([]);
     } else {
-      setSelectedJobIds(jobs.map((j) => j.id));
+      setSelectedJobIds(processedJobs.map((j) => j.id));
     }
   };
 
@@ -129,6 +247,20 @@ function JobsPage() {
     );
   };
 
+  const handleManualLogin = async () => {
+    setOpeningLogin(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const result = await openBrowserLogin();
+      setInfoMessage(result.message);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Could not open manual login browser.');
+    } finally {
+      setOpeningLogin(false);
+    }
+  };
+
   const handleBatchPrepare = async () => {
     if (selectedJobIds.length === 0) return;
     setBatchPreparing(true);
@@ -136,7 +268,10 @@ function JobsPage() {
     try {
       const result = await batchPrepareApplications({ jobIds: selectedJobIds });
       setSelectedJobIds([]);
-      setInfoMessage(`Prepared ${result.succeededCount} job(s) for batch review (${result.skippedCount} skipped).`);
+      setInfoMessage(
+        `Prepared ${result.succeededCount} job(s) for batch review (${result.skippedCount} skipped).`
+      );
+      refreshShellData();
       navigate('/applications');
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Batch prepare failed.');
@@ -155,18 +290,14 @@ function JobsPage() {
         const job = deleteTarget.job;
         await deleteJob(job.id);
         setSelectedJobIds((prev) => prev.filter((id) => id !== job.id));
-        if (selectedJob?.id === job.id) {
-          setSelectedJob(null);
-        }
+        if (selectedJob?.id === job.id) setSelectedJob(null);
         setInfoMessage(`Deleted "${job.title}" at "${job.companyName}" from your job listing.`);
       } else {
         const ids = deleteTarget.jobIds;
         const result = await batchDeleteJobs(ids);
         const deletedSet = new Set(result.deletedIds || []);
         setSelectedJobIds((prev) => prev.filter((id) => !deletedSet.has(id)));
-        if (selectedJob && deletedSet.has(selectedJob.id)) {
-          setSelectedJob(null);
-        }
+        if (selectedJob && deletedSet.has(selectedJob.id)) setSelectedJob(null);
         const skipNote =
           result.skippedCount > 0 && result.messages?.length > 0
             ? ` (${result.skippedCount} skipped — already applied jobs cannot be deleted.)`
@@ -175,6 +306,7 @@ function JobsPage() {
       }
       setDeleteTarget(null);
       await loadJobs(filters);
+      refreshShellData();
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to delete job(s).');
       setDeleteTarget(null);
@@ -197,14 +329,36 @@ function JobsPage() {
         setAnalyzingJobId(job.id);
         const result = await analyzeJob(job.id);
         setAnalysesByJobId((prev) => ({ ...prev, [job.id]: result }));
-        completed++;
+        completed += 1;
       }
-      setInfoMessage(`Analyzed ${completed} job(s). Click any match badge to review details or prepare an application.`);
+      setInfoMessage(
+        `Analyzed ${completed} job(s). Click any match badge to review details or prepare an application.`
+      );
+      refreshShellData();
     } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Stopped analyzing — upload a resume first if missing.');
+      setError(
+        err.response?.data?.message ||
+          err.message ||
+          'Stopped analyzing — upload a resume first if missing.'
+      );
     } finally {
       setAnalyzingJobId(null);
       setAnalyzingAll(false);
+    }
+  };
+
+  const handleAnalyzeJob = async (job) => {
+    setAnalyzingJobId(job.id);
+    setError(null);
+    try {
+      const result = await analyzeJob(job.id);
+      setAnalysesByJobId((prev) => ({ ...prev, [job.id]: result }));
+      setSelectedAnalysis({ job, analysis: result });
+      refreshShellData();
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to analyze job.');
+    } finally {
+      setAnalyzingJobId(null);
     }
   };
 
@@ -214,6 +368,7 @@ function JobsPage() {
     try {
       const prepared = await prepareApplication({ jobId: job.id });
       setSelectedAnalysis(null);
+      refreshShellData();
       navigate('/applications', {
         state: {
           openApplicationId: prepared?.id,
@@ -227,68 +382,22 @@ function JobsPage() {
     }
   };
 
-  const loadJobs = useCallback(async (activeFilters = filters) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [jobsData, analysesData] = await Promise.all([
-        fetchJobs(activeFilters),
-        fetchAnalyses().catch(() => []),
-      ]);
-      setJobs(Array.isArray(jobsData) ? jobsData : []);
-      setSelectedJobIds((prev) =>
-        prev.filter((id) => (Array.isArray(jobsData) ? jobsData : []).some((j) => j.id === id))
-      );
-      const mapped = {};
-      if (Array.isArray(analysesData)) {
-        analysesData.forEach((item) => {
-          if (!mapped[item.jobId]) {
-            mapped[item.jobId] = item;
-          }
-        });
-      }
-      setAnalysesByJobId(mapped);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to load jobs.');
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
-
-  const handleAnalyzeJob = async (job) => {
-    setAnalyzingJobId(job.id);
-    setError(null);
-    try {
-      const result = await analyzeJob(job.id);
-      setAnalysesByJobId((prev) => ({ ...prev, [job.id]: result }));
-      setSelectedAnalysis({ job, analysis: result });
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to analyze job.');
-    } finally {
-      setAnalyzingJobId(null);
-    }
-  };
-
-  const getScoreColor = (score) => {
-    if (score >= 70) return 'success';
-    if (score >= 55) return 'warning';
-    return 'error';
-  };
-
-  useEffect(() => {
-    loadJobs({});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const handleFilterSubmit = (event) => {
     event.preventDefault();
     loadJobs(filters);
   };
 
   const handleResetFilters = () => {
-    const empty = { title: '', location: '', experience: '', source: '', postedWithinDays: '' };
-    setFilters(empty);
-    loadJobs(empty);
+    setFilters(EMPTY_FILTERS);
+    setClientFilters({
+      company: '',
+      skill: '',
+      minSalary: '',
+      minMatch: '',
+      applicationType: '',
+    });
+    setSortBy('newest');
+    loadJobs(EMPTY_FILTERS);
   };
 
   const handleSearchNaukri = async () => {
@@ -306,16 +415,16 @@ function JobsPage() {
       });
       const hasActiveFilters = Boolean(
         filters.title.trim() ||
-        filters.location.trim() ||
-        filters.experience ||
-        filters.source ||
-        filters.postedWithinDays
+          filters.location.trim() ||
+          filters.experience ||
+          filters.source ||
+          filters.postedWithinDays
       );
       if (result.savedCount > 0 || result.duplicateCount > 0) {
-        const empty = { title: '', location: '', experience: '', source: '', postedWithinDays: '' };
-        setFilters(empty);
-        await loadJobs(empty);
+        setFilters(EMPTY_FILTERS);
+        await loadJobs(EMPTY_FILTERS);
       }
+      refreshShellData();
       const suffix =
         (result.savedCount > 0 || result.duplicateCount > 0) && hasActiveFilters
           ? ' Filters were cleared so all saved jobs are visible below.'
@@ -353,6 +462,7 @@ function JobsPage() {
       setImportForm(EMPTY_IMPORT_FORM);
       setInfoMessage(`Imported "${created.title}" at "${created.companyName}" successfully.`);
       await loadJobs(filters);
+      refreshShellData();
     } catch (err) {
       setImportError(err.response?.data?.message || err.message || 'Failed to import job.');
     } finally {
@@ -360,57 +470,26 @@ function JobsPage() {
     }
   };
 
-  const formatExperience = (job) => {
-    if (job.experienceMin == null && job.experienceMax == null) return 'Not specified';
-    if (job.experienceMin != null && job.experienceMax != null) {
-      return `${job.experienceMin}–${job.experienceMax} yrs`;
-    }
-    return job.experienceMin != null ? `${job.experienceMin}+ yrs` : `Up to ${job.experienceMax} yrs`;
-  };
-
-  const formatPostedDate = (dateStr) => {
-    if (!dateStr) return 'Unknown';
-    const posted = new Date(`${dateStr}T00:00:00`);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const diffDays = Math.round((today - posted) / (1000 * 60 * 60 * 24));
-    if (diffDays <= 0) return 'Today';
-    if (diffDays === 1) return '1 day ago';
-    if (diffDays <= 30) return `${diffDays} days ago`;
-    return dateStr;
-  };
-
-  const formatSalary = (job) => {
-    if (job.salaryMin == null && job.salaryMax == null) return 'Not disclosed';
-    const min = job.salaryMin != null ? `₹${Number(job.salaryMin).toLocaleString('en-IN')}` : '';
-    const max = job.salaryMax != null ? `₹${Number(job.salaryMax).toLocaleString('en-IN')}` : '';
-    if (min && max) return `${min} – ${max}`;
-    return min || max;
-  };
-
   return (
     <Stack spacing={3}>
-      <Card elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <CardContent>
+      {/* Header & Controls Card */}
+      <Card>
+        <CardContent sx={{ p: 2.5 }}>
           <Stack
-            direction={{ xs: 'column', sm: 'row' }}
+            direction={{ xs: 'column', lg: 'row' }}
             spacing={2}
-            sx={{
-              justifyContent: 'space-between',
-              alignItems: { xs: 'flex-start', sm: 'center' },
-              mb: 2,
-            }}
+            sx={{ justifyContent: 'space-between', alignItems: { xs: 'flex-start', lg: 'center' }, mb: 2.5 }}
           >
             <Box>
-              <Typography variant="h6" fontWeight={600}>
+              <Typography variant="h5" fontWeight={700}>
                 Job Discovery & Manual Import
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                Search via permitted Naukri browser session (manual login only) or import jobs
-                directly via URL and pasted job description.
+                Search via permitted Naukri browser session or import job listings directly. AI
+                Apply and Company Website roles are clearly separated.
               </Typography>
             </Box>
-            <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap', useFlexGap: true }}>
+            <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
               <Button
                 variant="outlined"
                 color="secondary"
@@ -439,24 +518,6 @@ function JobsPage() {
               </Button>
               <Button
                 variant="contained"
-                color="success"
-                startIcon={batchPreparing ? <CircularProgress size={16} color="inherit" /> : <PlaylistAddCheckIcon />}
-                onClick={handleBatchPrepare}
-                disabled={batchPreparing || selectedJobIds.length === 0}
-              >
-                {batchPreparing ? 'Preparing...' : `Prepare Selected (${selectedJobIds.length})`}
-              </Button>
-              <Button
-                variant="outlined"
-                color="error"
-                startIcon={<DeleteOutlinedIcon />}
-                onClick={() => setDeleteTarget({ mode: 'batch', jobIds: [...selectedJobIds] })}
-                disabled={deleting || selectedJobIds.length === 0}
-              >
-                {`Delete Selected (${selectedJobIds.length})`}
-              </Button>
-              <Button
-                variant="contained"
                 startIcon={<AddIcon />}
                 onClick={() => {
                   setImportError(null);
@@ -468,9 +529,10 @@ function JobsPage() {
             </Stack>
           </Stack>
 
+          {/* Backend + Client Filters */}
           <Box component="form" onSubmit={handleFilterSubmit}>
-            <Grid container spacing={2} sx={{ alignItems: 'center' }}>
-              <Grid size={{ xs: 12, sm: 2.5 }}>
+            <Grid container spacing={1.5} sx={{ alignItems: 'center' }}>
+              <Grid size={{ xs: 12, sm: 6, md: 3 }}>
                 <TextField
                   label="Title / Role"
                   size="small"
@@ -479,7 +541,7 @@ function JobsPage() {
                   onChange={(e) => setFilters((prev) => ({ ...prev, title: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 12, sm: 2 }}>
+              <Grid size={{ xs: 12, sm: 6, md: 2 }}>
                 <TextField
                   label="Location"
                   size="small"
@@ -488,7 +550,29 @@ function JobsPage() {
                   onChange={(e) => setFilters((prev) => ({ ...prev, location: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 1.5 }}>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
+                <TextField
+                  label="Company"
+                  size="small"
+                  fullWidth
+                  value={clientFilters.company}
+                  onChange={(e) =>
+                    setClientFilters((prev) => ({ ...prev, company: e.target.value }))
+                  }
+                />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
+                <TextField
+                  label="Skill keyword"
+                  size="small"
+                  fullWidth
+                  value={clientFilters.skill}
+                  onChange={(e) =>
+                    setClientFilters((prev) => ({ ...prev, skill: e.target.value }))
+                  }
+                />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 4, md: 1.5 }}>
                 <TextField
                   label="Exp (yrs)"
                   type="number"
@@ -499,7 +583,54 @@ function JobsPage() {
                   onChange={(e) => setFilters((prev) => ({ ...prev, experience: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 6, sm: 2 }}>
+              <Grid size={{ xs: 6, sm: 4, md: 1.5 }}>
+                <TextField
+                  label="Min Salary"
+                  type="number"
+                  size="small"
+                  fullWidth
+                  slotProps={{ htmlInput: { min: 0 } }}
+                  value={clientFilters.minSalary}
+                  onChange={(e) =>
+                    setClientFilters((prev) => ({ ...prev, minSalary: e.target.value }))
+                  }
+                />
+              </Grid>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
+                <TextField
+                  select
+                  label="Min AI Match"
+                  size="small"
+                  fullWidth
+                  value={clientFilters.minMatch}
+                  onChange={(e) =>
+                    setClientFilters((prev) => ({ ...prev, minMatch: e.target.value }))
+                  }
+                >
+                  <MenuItem value="">Any score</MenuItem>
+                  <MenuItem value="55">55%+</MenuItem>
+                  <MenuItem value="70">70%+</MenuItem>
+                  <MenuItem value="80">80%+</MenuItem>
+                  <MenuItem value="90">90%+</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
+                <TextField
+                  select
+                  label="Apply Type"
+                  size="small"
+                  fullWidth
+                  value={clientFilters.applicationType}
+                  onChange={(e) =>
+                    setClientFilters((prev) => ({ ...prev, applicationType: e.target.value }))
+                  }
+                >
+                  <MenuItem value="">All Types</MenuItem>
+                  <MenuItem value="AI_APPLY">AI Apply</MenuItem>
+                  <MenuItem value="EXTERNAL">Company Website</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
                 <TextField
                   select
                   label="Posted"
@@ -518,7 +649,7 @@ function JobsPage() {
                   <MenuItem value="30">Last 30 days</MenuItem>
                 </TextField>
               </Grid>
-              <Grid size={{ xs: 6, sm: 2 }}>
+              <Grid size={{ xs: 6, sm: 4, md: 2 }}>
                 <TextField
                   select
                   label="Source"
@@ -533,12 +664,12 @@ function JobsPage() {
                   <MenuItem value="MANUAL_TEXT">Manual Text</MenuItem>
                 </TextField>
               </Grid>
-              <Grid size={{ xs: 6, sm: 2 }}>
+              <Grid size={{ xs: 12, sm: 8, md: 4 }}>
                 <Stack direction="row" spacing={1}>
-                  <Button type="submit" variant="contained" size="small" fullWidth>
+                  <Button type="submit" variant="contained" size="small">
                     Filter
                   </Button>
-                  <Button variant="text" size="small" onClick={handleResetFilters}>
+                  <Button variant="outlined" size="small" onClick={handleResetFilters}>
                     Reset
                   </Button>
                 </Stack>
@@ -559,197 +690,179 @@ function JobsPage() {
         </CardContent>
       </Card>
 
-      <Paper elevation={0} sx={{ border: '1px solid', borderColor: 'divider' }}>
-        <Box sx={{ p: 2.5 }}>
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-            <WorkOutlineOutlinedIcon color="primary" />
-            <Typography variant="h6" fontWeight={600}>
-              Saved Jobs ({jobs.length})
+      {/* Results Surface */}
+      <Card>
+        <Box
+          sx={{
+            px: 2.5,
+            py: 2,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 1.5,
+          }}
+        >
+          <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
+            <WorkOutlineOutlinedIcon color="primary" fontSize="small" />
+            <Typography variant="h6" fontWeight={700}>
+              Saved Jobs ({processedJobs.length})
             </Typography>
           </Stack>
+
+          <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center' }}>
+            <Button
+              variant="contained"
+              color="success"
+              size="small"
+              startIcon={
+                batchPreparing ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <PlaylistAddCheckIcon />
+                )
+              }
+              onClick={handleBatchPrepare}
+              disabled={batchPreparing || selectedJobIds.length === 0}
+            >
+              {batchPreparing ? 'Preparing...' : `Prepare Selected (${selectedJobIds.length})`}
+            </Button>
+            <Button
+              variant="outlined"
+              color="error"
+              size="small"
+              startIcon={<DeleteOutlinedIcon />}
+              onClick={() => setDeleteTarget({ mode: 'batch', jobIds: [...selectedJobIds] })}
+              disabled={deleting || selectedJobIds.length === 0}
+            >
+              {`Delete Selected (${selectedJobIds.length})`}
+            </Button>
+
+            <TextField
+              select
+              size="small"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value)}
+              sx={{ minWidth: 165 }}
+              slotProps={{ input: { 'aria-label': 'Sort jobs' } }}
+            >
+              <MenuItem value="newest">Sort: Newest</MenuItem>
+              <MenuItem value="match_desc">Sort: Highest Match</MenuItem>
+              <MenuItem value="salary_desc">Sort: Highest Salary</MenuItem>
+              <MenuItem value="title_asc">Sort: Title (A–Z)</MenuItem>
+            </TextField>
+
+            <ToggleButtonGroup
+              size="small"
+              exclusive
+              value={viewMode}
+              onChange={(_, val) => {
+                if (val) setViewMode(val);
+              }}
+              aria-label="Job list layout"
+            >
+              <ToggleButton value="table" aria-label="Table view">
+                <ViewListOutlinedIcon fontSize="small" />
+              </ToggleButton>
+              <ToggleButton value="cards" aria-label="Card view">
+                <GridViewOutlinedIcon fontSize="small" />
+              </ToggleButton>
+            </ToggleButtonGroup>
+          </Stack>
         </Box>
+
         <Divider />
 
         {loading ? (
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'center', justifyContent: 'center', py: 5 }}>
-            <CircularProgress size={24} />
-            <Typography color="text.secondary">Loading jobs...</Typography>
-          </Stack>
-        ) : jobs.length === 0 ? (
-          <Box sx={{ p: 5, textAlign: 'center' }}>
-            <Typography color="text.secondary">
-              No jobs saved yet. Click &ldquo;Import Job&rdquo; to add a listing via URL or pasted
-              job description, or enable permitted Playwright search.
-            </Typography>
-          </Box>
+          <LoadingState variant="table" rows={6} />
+        ) : processedJobs.length === 0 ? (
+          <EmptyState
+            icon={<WorkOutlineOutlinedIcon />}
+            title="No jobs saved yet"
+            description="Click 'Import Job' to add a listing via URL or pasted job description, or use permitted Naukri search."
+            actionLabel="Import Job"
+            onAction={() => {
+              setImportError(null);
+              setImportOpen(true);
+            }}
+          />
+        ) : viewMode === 'table' ? (
+          <>
+            <JobTable
+              jobs={paginatedJobs}
+              analysesByJobId={analysesByJobId}
+              applicationsByJobId={appsByJobId}
+              selectedJobIds={selectedJobIds}
+              onToggleSelectAll={toggleSelectAllJobs}
+              onToggleSelect={toggleSelectJob}
+              allSelected={allJobsSelected}
+              someSelected={someJobsSelected}
+              analyzingJobId={analyzingJobId}
+              analyzingAll={analyzingAll}
+              preparingJobId={preparingJobId}
+              deleting={deleting}
+              onAnalyze={handleAnalyzeJob}
+              onViewAnalysis={(job, analysis) => setSelectedAnalysis({ job, analysis })}
+              onPrepare={handlePrepareApplication}
+              onViewDetails={(job) => setSelectedJob(job)}
+              onDelete={(job) => setDeleteTarget({ mode: 'single', job })}
+            />
+            <Divider />
+            <TablePagination
+              component="div"
+              count={processedJobs.length}
+              page={page}
+              onPageChange={(_, nextPage) => setPage(nextPage)}
+              rowsPerPage={rowsPerPage}
+              onRowsPerPageChange={(e) => {
+                setRowsPerPage(parseInt(e.target.value, 10));
+                setPage(0);
+              }}
+              rowsPerPageOptions={[5, 10, 25, 50]}
+            />
+          </>
         ) : (
-          <TableContainer>
-            <Table>
-              <TableHead>
-                <TableRow>
-                  <TableCell padding="checkbox">
-                    <Checkbox
-                      checked={allJobsSelected}
-                      indeterminate={someJobsSelected}
-                      onChange={toggleSelectAllJobs}
-                      slotProps={{ input: { 'aria-label': 'Select all jobs' } }}
-                    />
-                  </TableCell>
-                  <TableCell>Job Title</TableCell>
-                  <TableCell>Company</TableCell>
-                  <TableCell>Location</TableCell>
-                  <TableCell>Experience</TableCell>
-                  <TableCell>Salary</TableCell>
-                  <TableCell>Posted</TableCell>
-                  <TableCell>Match</TableCell>
-                  <TableCell>Source</TableCell>
-                  <TableCell align="right">Actions</TableCell>
-                </TableRow>
-              </TableHead>
-              <TableBody>
-                {jobs.map((job) => {
-                  const analysis = analysesByJobId[job.id];
-                  return (
-                  <TableRow key={job.id} hover>
-                    <TableCell padding="checkbox">
-                      <Checkbox
-                        checked={selectedJobIds.includes(job.id)}
-                        onChange={() => toggleSelectJob(job.id)}
-                        slotProps={{ input: { 'aria-label': `Select ${job.title}` } }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2" fontWeight={600}>
-                        {job.title}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>{job.companyName}</TableCell>
-                    <TableCell>{job.location || 'Not specified'}</TableCell>
-                    <TableCell>{formatExperience(job)}</TableCell>
-                    <TableCell>{formatSalary(job)}</TableCell>
-                    <TableCell>
-                      <Typography variant="body2" color="text.secondary">
-                        {formatPostedDate(job.postedDate)}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      {analysis ? (
-                        <Chip
-                          label={`${analysis.matchScore}% • ${analysis.recommendation}`}
-                          size="small"
-                          color={getScoreColor(analysis.matchScore)}
-                          onClick={() => setSelectedAnalysis({ job, analysis })}
-                          sx={{ cursor: 'pointer' }}
-                        />
-                      ) : (
-                        <Button
-                          size="small"
-                          variant="text"
-                          startIcon={
-                            analyzingJobId === job.id ? (
-                              <CircularProgress size={14} />
-                            ) : (
-                              <AutoAwesomeIcon fontSize="small" />
-                            )
-                          }
-                          disabled={analyzingJobId === job.id || analyzingAll}
-                          onClick={() => handleAnalyzeJob(job)}
-                        >
-                          {analyzingJobId === job.id ? 'Analyzing...' : 'Analyze'}
-                        </Button>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Chip label={job.source} size="small" variant="outlined" color="primary" />
-                    </TableCell>
-                    <TableCell align="right">
-                      <Tooltip title="Prepare Application for Approval (does NOT auto-submit)">
-                        <span>
-                          <IconButton
-                            size="small"
-                            color="success"
-                            onClick={() => handlePrepareApplication(job)}
-                            disabled={preparingJobId === job.id}
-                            aria-label={`Prepare ${job.title}`}
-                          >
-                            {preparingJobId === job.id ? (
-                              <CircularProgress size={16} />
-                            ) : (
-                              <PlaylistAddCheckIcon fontSize="small" />
-                            )}
-                          </IconButton>
-                        </span>
-                      </Tooltip>
-                      <Tooltip title="Analyze with AI / Resume Match">
-                        <span>
-                          <IconButton
-                            size="small"
-                            color="secondary"
-                            onClick={() => handleAnalyzeJob(job)}
-                            disabled={analyzingJobId === job.id}
-                            aria-label={`Analyze ${job.title}`}
-                          >
-                            {analyzingJobId === job.id ? (
-                              <CircularProgress size={16} />
-                            ) : (
-                              <AutoAwesomeIcon fontSize="small" />
-                            )}
-                          </IconButton>
-                        </span>
-                      </Tooltip>
-                      <Tooltip title="View Job Details">
-                        <IconButton
-                          size="small"
-                          onClick={() => setSelectedJob(job)}
-                          aria-label={`View ${job.title}`}
-                        >
-                          <VisibilityIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                      {job.jobUrl && (
-                        <Tooltip title="Open Job URL">
-                          <IconButton
-                            size="small"
-                            component="a"
-                            href={job.jobUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Open ${job.title}`}
-                          >
-                            <OpenInNewIcon fontSize="small" />
-                          </IconButton>
-                        </Tooltip>
-                      )}
-                      <Tooltip title="Delete Job">
-                        <IconButton
-                          size="small"
-                          color="error"
-                          onClick={() => setDeleteTarget({ mode: 'single', job })}
-                          disabled={deleting}
-                          aria-label={`Delete ${job.title}`}
-                        >
-                          <DeleteOutlinedIcon fontSize="small" />
-                        </IconButton>
-                      </Tooltip>
-                    </TableCell>
-                  </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </TableContainer>
+          <Box sx={{ p: 2.5 }}>
+            <Grid container spacing={2}>
+              {paginatedJobs.map((job) => (
+                <Grid size={{ xs: 12, md: 6, xl: 4 }} key={job.id}>
+                  <JobCard
+                    job={job}
+                    analysis={analysesByJobId[job.id]}
+                    application={appsByJobId[job.id]}
+                    selected={selectedJobIds.includes(job.id)}
+                    onToggleSelect={toggleSelectJob}
+                    onViewDetails={(j) => setSelectedJob(j)}
+                    onViewAnalysis={(j, analysis) => setSelectedAnalysis({ job: j, analysis })}
+                    onAnalyze={handleAnalyzeJob}
+                    analyzing={analyzingJobId === job.id}
+                  />
+                </Grid>
+              ))}
+            </Grid>
+            {processedJobs.length > rowsPerPage && (
+              <Stack sx={{ alignItems: 'center', mt: 3 }}>
+                <Pagination
+                  count={Math.ceil(processedJobs.length / rowsPerPage)}
+                  page={page + 1}
+                  onChange={(_, p) => setPage(p - 1)}
+                  color="primary"
+                />
+              </Stack>
+            )}
+          </Box>
         )}
-      </Paper>
+      </Card>
 
       {/* Import Job Dialog */}
       <Dialog open={importOpen} onClose={() => setImportOpen(false)} maxWidth="md" fullWidth>
         <Box component="form" onSubmit={handleImportSubmit}>
           <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <Typography variant="h6" fontWeight={600}>
+            <Typography variant="h6" fontWeight={700}>
               Import Job Listing
             </Typography>
-            <IconButton onClick={() => setImportOpen(false)} aria-label="Close">
-              <CloseIcon />
+            <IconButton onClick={() => setImportOpen(false)} aria-label="Close" size="small">
+              <CloseIcon fontSize="small" />
             </IconButton>
           </DialogTitle>
           <DialogContent dividers>
@@ -858,8 +971,10 @@ function JobsPage() {
               </Grid>
             </Grid>
           </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setImportOpen(false)}>Cancel</Button>
+          <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+            <Button variant="outlined" onClick={() => setImportOpen(false)}>
+              Cancel
+            </Button>
             <Button type="submit" variant="contained" disabled={importing}>
               {importing ? 'Saving...' : 'Save Job'}
             </Button>
@@ -878,73 +993,64 @@ function JobsPage() {
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   Match Analysis: {selectedAnalysis.job.title}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  {selectedAnalysis.job.companyName} &bull; Source: {selectedAnalysis.analysis.analysisSource}
+                  {selectedAnalysis.job.companyName} &bull; Source:{' '}
+                  {selectedAnalysis.analysis.analysisSource}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setSelectedAnalysis(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setSelectedAnalysis(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
-              <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', mb: 2 }}>
-                <Chip
-                  label={`Match Score: ${selectedAnalysis.analysis.matchScore}%`}
-                  color={getScoreColor(selectedAnalysis.analysis.matchScore)}
-                />
-                <Chip
+              <Stack direction="row" spacing={1.25} useFlexGap sx={{ flexWrap: 'wrap', alignItems: 'center', mb: 2.5 }}>
+                <MatchScoreIndicator
+                  size="medium"
+                  score={selectedAnalysis.analysis.matchScore}
                   label={selectedAnalysis.analysis.recommendation}
-                  variant="outlined"
-                  color={getScoreColor(selectedAnalysis.analysis.matchScore)}
                 />
-                <Chip
+                <StatusBadge
+                  status={selectedAnalysis.analysis.experienceMatch ? 'COMPLETED' : 'PENDING'}
                   label={selectedAnalysis.analysis.experienceMatch ? 'Experience Match' : 'Experience Gap'}
-                  color={selectedAnalysis.analysis.experienceMatch ? 'success' : 'warning'}
-                  variant="outlined"
                 />
               </Stack>
 
               {selectedAnalysis.analysis.scoreBreakdown && (
-                <Paper variant="outlined" sx={{ p: 2, mb: 2, bgcolor: 'background.default' }}>
+                <Box
+                  sx={{
+                    p: 2,
+                    mb: 2.5,
+                    borderRadius: '12px',
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    bgcolor: 'background.default',
+                  }}
+                >
                   <Typography variant="subtitle2" fontWeight={600} gutterBottom>
                     Deterministic Weighted Score Breakdown
                   </Typography>
                   <Grid container spacing={1.5}>
-                    <Grid size={{ xs: 6, sm: 4 }}>
-                      <Typography variant="caption" color="text.secondary">Technical Skills (40%)</Typography>
-                      <Typography fontWeight={600}>
-                        {selectedAnalysis.analysis.scoreBreakdown.technicalSkillsScore} / 40
-                      </Typography>
-                    </Grid>
-                    <Grid size={{ xs: 6, sm: 4 }}>
-                      <Typography variant="caption" color="text.secondary">Experience (25%)</Typography>
-                      <Typography fontWeight={600}>
-                        {selectedAnalysis.analysis.scoreBreakdown.experienceScore} / 25
-                      </Typography>
-                    </Grid>
-                    <Grid size={{ xs: 6, sm: 4 }}>
-                      <Typography variant="caption" color="text.secondary">Job Role (20%)</Typography>
-                      <Typography fontWeight={600}>
-                        {selectedAnalysis.analysis.scoreBreakdown.jobRoleScore} / 20
-                      </Typography>
-                    </Grid>
-                    <Grid size={{ xs: 6, sm: 4 }}>
-                      <Typography variant="caption" color="text.secondary">Location (10%)</Typography>
-                      <Typography fontWeight={600}>
-                        {selectedAnalysis.analysis.scoreBreakdown.locationScore} / 10
-                      </Typography>
-                    </Grid>
-                    <Grid size={{ xs: 6, sm: 4 }}>
-                      <Typography variant="caption" color="text.secondary">Other Req. (5%)</Typography>
-                      <Typography fontWeight={600}>
-                        {selectedAnalysis.analysis.scoreBreakdown.otherRequirementsScore} / 5
-                      </Typography>
-                    </Grid>
+                    {[
+                      ['Technical Skills (40%)', selectedAnalysis.analysis.scoreBreakdown.technicalSkillsScore, 40],
+                      ['Experience (25%)', selectedAnalysis.analysis.scoreBreakdown.experienceScore, 25],
+                      ['Job Role (20%)', selectedAnalysis.analysis.scoreBreakdown.jobRoleScore, 20],
+                      ['Location (10%)', selectedAnalysis.analysis.scoreBreakdown.locationScore, 10],
+                      ['Other Req. (5%)', selectedAnalysis.analysis.scoreBreakdown.otherRequirementsScore, 5],
+                    ].map(([label, score, total]) => (
+                      <Grid size={{ xs: 6, sm: 4 }} key={label}>
+                        <Typography variant="caption" color="text.secondary">
+                          {label}
+                        </Typography>
+                        <Typography fontWeight={700}>
+                          {score} / {total}
+                        </Typography>
+                      </Grid>
+                    ))}
                   </Grid>
-                </Paper>
+                </Box>
               )}
 
               <Box mb={2}>
@@ -958,7 +1064,9 @@ function JobsPage() {
                     ))}
                   </Stack>
                 ) : (
-                  <Typography variant="body2" color="text.secondary">None matched</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    None matched
+                  </Typography>
                 )}
               </Box>
 
@@ -973,7 +1081,9 @@ function JobsPage() {
                     ))}
                   </Stack>
                 ) : (
-                  <Typography variant="body2" color="text.secondary">No missing skills detected</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    No missing skills detected
+                  </Typography>
                 )}
               </Box>
 
@@ -985,7 +1095,7 @@ function JobsPage() {
                 {selectedAnalysis.analysis.explanation}
               </Typography>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button
                 variant="outlined"
                 color="success"
@@ -1017,34 +1127,38 @@ function JobsPage() {
           <>
             <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <Box>
-                <Typography variant="h6" fontWeight={600}>
+                <Typography variant="h6" fontWeight={700}>
                   {selectedJob.title}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   {selectedJob.companyName} &bull; {selectedJob.location || 'Not specified'}
                 </Typography>
               </Box>
-              <IconButton onClick={() => setSelectedJob(null)} aria-label="Close">
-                <CloseIcon />
+              <IconButton onClick={() => setSelectedJob(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
               </IconButton>
             </DialogTitle>
             <DialogContent dividers>
               <Grid container spacing={2} mb={2}>
                 <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">Experience</Typography>
-                  <Typography variant="body2" fontWeight={500}>{formatExperience(selectedJob)}</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {formatExperience(selectedJob.experienceMin, selectedJob.experienceMax)}
+                  </Typography>
                 </Grid>
                 <Grid size={{ xs: 6, sm: 4 }}>
                   <Typography variant="caption" color="text.secondary">Salary</Typography>
-                  <Typography variant="body2" fontWeight={500}>{formatSalary(selectedJob)}</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {formatSalary(selectedJob.salaryMin, selectedJob.salaryMax)}
+                  </Typography>
                 </Grid>
                 <Grid size={{ xs: 6, sm: 2 }}>
                   <Typography variant="caption" color="text.secondary">Source</Typography>
-                  <Typography variant="body2" fontWeight={500}>{selectedJob.source}</Typography>
+                  <Typography variant="body2" fontWeight={600}>{selectedJob.source}</Typography>
                 </Grid>
                 <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">Posted Date</Typography>
-                  <Typography variant="body2" fontWeight={500}>
+                  <Typography variant="body2" fontWeight={600}>
                     {selectedJob.postedDate || 'Not specified'}
                   </Typography>
                 </Grid>
@@ -1060,7 +1174,7 @@ function JobsPage() {
 
               <Box mb={2}>
                 <Typography variant="subtitle2" fontWeight={600} gutterBottom>
-                  Detected Skills (Matching Your Preferences)
+                  Detected Skills
                 </Typography>
                 {selectedJob.extractedSkills?.length > 0 ? (
                   <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
@@ -1070,7 +1184,7 @@ function JobsPage() {
                   </Stack>
                 ) : (
                   <Typography variant="body2" color="text.secondary">
-                    No configured skills detected yet. Full AI analysis arrives in Phase 5.
+                    No configured skills detected yet. Run AI analysis for full breakdown.
                   </Typography>
                 )}
               </Box>
@@ -1079,20 +1193,22 @@ function JobsPage() {
               <Typography variant="subtitle2" fontWeight={600} gutterBottom>
                 Job Description
               </Typography>
-              <Paper
-                variant="outlined"
+              <Box
                 sx={{
                   p: 2,
                   maxHeight: 280,
                   overflow: 'auto',
                   whiteSpace: 'pre-wrap',
+                  borderRadius: '10px',
+                  border: '1px solid',
+                  borderColor: 'divider',
                   bgcolor: 'background.default',
                 }}
               >
                 <Typography variant="body2">{selectedJob.jobDescription}</Typography>
-              </Paper>
+              </Box>
             </DialogContent>
-            <DialogActions>
+            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
               <Button variant="contained" onClick={() => setSelectedJob(null)}>
                 Close
               </Button>
@@ -1102,65 +1218,26 @@ function JobsPage() {
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <Dialog
+      <ConfirmationDialog
         open={Boolean(deleteTarget)}
-        onClose={() => !deleting && setDeleteTarget(null)}
-        maxWidth="xs"
-        fullWidth
-      >
-        {deleteTarget && (
-          <>
-            <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Typography variant="h6" component="span" fontWeight={600}>
-                {deleteTarget.mode === 'single'
-                  ? 'Delete Job?'
-                  : `Delete ${deleteTarget.jobIds.length} Selected Job(s)?`}
-              </Typography>
-              <IconButton
-                onClick={() => setDeleteTarget(null)}
-                disabled={deleting}
-                aria-label="Close delete confirmation"
-              >
-                <CloseIcon />
-              </IconButton>
-            </DialogTitle>
-            <DialogContent dividers>
-              <Stack spacing={1.5}>
-                {deleteTarget.mode === 'single' ? (
-                  <Typography variant="body2">
-                    Remove <strong>{deleteTarget.job.title}</strong> at{' '}
-                    <strong>{deleteTarget.job.companyName}</strong> from your saved job listings?
-                  </Typography>
-                ) : (
-                  <Typography variant="body2">
-                    Remove <strong>{deleteTarget.jobIds.length} selected job(s)</strong> from your
-                    saved job listings?
-                  </Typography>
-                )}
-                <Alert severity="info">
-                  Any unsubmitted drafts and analyses for removed jobs will also be deleted. Jobs
-                  that have already been <strong>Applied</strong> are protected and will be skipped
-                  to preserve your application history.
-                </Alert>
-              </Stack>
-            </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setDeleteTarget(null)} disabled={deleting}>
-                Cancel
-              </Button>
-              <Button
-                variant="contained"
-                color="error"
-                startIcon={deleting ? <CircularProgress size={16} color="inherit" /> : <DeleteOutlinedIcon />}
-                disabled={deleting}
-                onClick={handleConfirmDelete}
-              >
-                {deleting ? 'Deleting...' : 'Confirm Delete'}
-              </Button>
-            </DialogActions>
-          </>
-        )}
-      </Dialog>
+        title={
+          deleteTarget?.mode === 'single'
+            ? 'Delete Job?'
+            : `Delete ${deleteTarget?.jobIds?.length || 0} Selected Job(s)?`
+        }
+        message={
+          deleteTarget?.mode === 'single'
+            ? `Remove "${deleteTarget.job.title}" at "${deleteTarget.job.companyName}" from your saved job listings?`
+            : `Remove ${deleteTarget?.jobIds?.length || 0} selected job(s) from your saved job listings?`
+        }
+        alertText="Any unsubmitted drafts and analyses for removed jobs will also be deleted. Jobs that have already been Applied are protected and will be skipped."
+        confirmLabel="Confirm Delete"
+        confirmColor="error"
+        confirmIcon={<DeleteOutlinedIcon />}
+        loading={deleting}
+        onConfirm={handleConfirmDelete}
+        onClose={() => setDeleteTarget(null)}
+      />
     </Stack>
   );
 }
