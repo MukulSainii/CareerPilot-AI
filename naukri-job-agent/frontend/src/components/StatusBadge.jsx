@@ -23,6 +23,7 @@ const STATUS_META = {
   RECRUITER_QUESTIONS: { label: 'AI + Questions', tone: 'info' },
   EXTERNAL_WEBSITE: { label: 'Company Website', tone: 'warning' },
   NAUKRI: { label: 'Naukri', tone: 'primary' },
+  LINKEDIN: { label: 'LinkedIn', tone: 'info' },
   MANUAL_URL: { label: 'Manual URL', tone: 'info' },
   MANUAL_TEXT: { label: 'Manual Text', tone: 'default' },
 };

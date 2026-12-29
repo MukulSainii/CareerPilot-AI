@@ -1,6 +1,8 @@
 package com.jobagent.ai;
 
 import com.jobagent.config.AiConfig;
+import com.jobagent.dto.HiringPostAnalysisResponse;
+import com.jobagent.entity.HiringPost;
 import com.jobagent.entity.Job;
 import com.jobagent.entity.Resume;
 import com.jobagent.exception.AiProcessingException;
@@ -62,6 +64,38 @@ public class SpringAiAnalysisGateway implements AiAnalysisGateway {
             throw ex;
         } catch (RuntimeException ex) {
             log.warn("Spring AI call failed for job id={}: {}", job.getId(), ex.getMessage());
+            throw new AiProcessingException("LLM provider call failed: " + ex.getMessage(), ex);
+        }
+    }
+
+    @Override
+    public HiringPostAnalysisResponse analyzeHiringPost(HiringPost post) {
+        if (!isAvailable()) {
+            throw new AiProcessingException("Spring AI provider API key is not configured.");
+        }
+
+        String sanitizedContent = sanitizeUntrustedInput(post.getContent(), "hiring_post");
+        String userPrompt = HiringPostAnalysisPrompt.buildUserPrompt(
+                post.getAuthorName(),
+                post.getAuthorDesignation(),
+                post.getAuthorProfileUrl(),
+                post.getCompanyName(),
+                post.getPostUrl(),
+                sanitizedContent
+        );
+
+        try {
+            String rawResponse = chatClient.prompt()
+                    .system(HiringPostAnalysisPrompt.SYSTEM_PROMPT)
+                    .user(userPrompt)
+                    .call()
+                    .content();
+            return responseParser.parseHiringPostAnalysis(post.getId(), rawResponse);
+        } catch (AiProcessingException ex) {
+            log.warn("Invalid AI response for hiring post id={}: {}", post.getId(), ex.getMessage());
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.warn("Spring AI call failed for hiring post id={}: {}", post.getId(), ex.getMessage());
             throw new AiProcessingException("LLM provider call failed: " + ex.getMessage(), ex);
         }
     }

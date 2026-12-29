@@ -46,6 +46,18 @@ import {
   searchJobs,
 } from '../services/jobService';
 import {
+  analyzeLinkedInPost,
+  deleteLinkedInConfiguration,
+  deleteLinkedInOpportunity,
+  fetchLinkedInCapabilities,
+  fetchLinkedInConfigurations,
+  fetchLinkedInOpportunities,
+  importLinkedInPost,
+  saveLinkedInConfiguration,
+  searchLinkedInPosts,
+  toggleLinkedInOpportunityShortlist,
+} from '../services/linkedinService';
+import {
   batchPrepareApplications,
   fetchApplications,
   prepareApplication,
@@ -53,6 +65,8 @@ import {
 import { useAppData } from '../contexts/AppDataContext';
 import JobCard from '../components/JobCard';
 import JobTable from '../components/JobTable';
+import LinkedInSearchPanel, { DEFAULT_LINKEDIN_QUERY } from '../components/LinkedInSearchPanel';
+import LinkedInOpportunityList from '../components/LinkedInOpportunityList';
 import MatchScoreIndicator from '../components/MatchScoreIndicator';
 import StatusBadge from '../components/StatusBadge';
 import ConfirmationDialog from '../components/ConfirmationDialog';
@@ -81,6 +95,18 @@ const EMPTY_FILTERS = {
   experience: '',
   source: '',
   postedWithinDays: '',
+};
+
+const EMPTY_LINKEDIN_QUERY = {
+  booleanQuery: DEFAULT_LINKEDIN_QUERY,
+  searchType: 'POSTS',
+  contentType: 'ALL',
+  datePosted: 'PAST_WEEK',
+  postedBy: 'ANYONE',
+  locations: ['India'],
+  experiencePreset: 'Any',
+  experienceMin: '',
+  experienceMax: '',
 };
 
 function JobsPage() {
@@ -126,7 +152,54 @@ function JobsPage() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
 
+  // LinkedIn Hiring Posts state
+  const [linkedInQuery, setLinkedInQuery] = useState(EMPTY_LINKEDIN_QUERY);
+  const [linkedInCapabilities, setLinkedInCapabilities] = useState(null);
+  const [linkedInConfigs, setLinkedInConfigs] = useState([]);
+  const [linkedInOpportunities, setLinkedInOpportunities] = useState([]);
+  const [linkedInSearching, setLinkedInSearching] = useState(false);
+  const [linkedInLoading, setLinkedInLoading] = useState(false);
+  const [analyzingOppId, setAnalyzingOppId] = useState(null);
+  const [preparingOppId, setPreparingOppId] = useState(null);
+  const [selectedOpportunity, setSelectedOpportunity] = useState(null);
+  const [linkedInPage, setLinkedInPage] = useState(0);
+  const [linkedInRowsPerPage, setLinkedInRowsPerPage] = useState(10);
+
+  const isLinkedInMode = filters.source === 'LINKEDIN';
   const appsByJobId = useMemo(() => getLatestApplicationsByJobMap(applications), [applications]);
+  const paginatedLinkedInOpportunities = useMemo(
+    () =>
+      linkedInOpportunities.slice(
+        linkedInPage * linkedInRowsPerPage,
+        linkedInPage * linkedInRowsPerPage + linkedInRowsPerPage
+      ),
+    [linkedInOpportunities, linkedInPage, linkedInRowsPerPage]
+  );
+  const linkedInOppByJobId = useMemo(() => {
+    const map = {};
+    linkedInOpportunities.forEach((opp) => {
+      if (opp.jobId) map[opp.jobId] = opp;
+    });
+    return map;
+  }, [linkedInOpportunities]);
+
+  const loadLinkedInData = useCallback(async (overrideFilters = null) => {
+    setLinkedInLoading(true);
+    try {
+      const oppFilters = overrideFilters || {};
+      const [caps, configs, opps] = await Promise.all([
+        fetchLinkedInCapabilities().catch(() => null),
+        fetchLinkedInConfigurations().catch(() => []),
+        fetchLinkedInOpportunities(oppFilters).catch(() => []),
+      ]);
+      if (caps) setLinkedInCapabilities(caps);
+      setLinkedInConfigs(Array.isArray(configs) ? configs : []);
+      setLinkedInOpportunities(Array.isArray(opps) ? opps : []);
+      setLinkedInPage(0);
+    } finally {
+      setLinkedInLoading(false);
+    }
+  }, []);
 
   const loadJobs = useCallback(
     async (activeFilters = EMPTY_FILTERS) => {
@@ -172,6 +245,7 @@ function JobsPage() {
     } else {
       loadJobs(EMPTY_FILTERS);
     }
+    loadLinkedInData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
 
@@ -292,6 +366,16 @@ function JobsPage() {
         setSelectedJobIds((prev) => prev.filter((id) => id !== job.id));
         if (selectedJob?.id === job.id) setSelectedJob(null);
         setInfoMessage(`Deleted "${job.title}" at "${job.companyName}" from your job listing.`);
+      } else if (deleteTarget.mode === 'linkedin') {
+        const opp = deleteTarget.opportunity;
+        await deleteLinkedInOpportunity(opp.id);
+        if (selectedOpportunity?.id === opp.id) setSelectedOpportunity(null);
+        setLinkedInOpportunities((prev) => prev.filter((item) => item.id !== opp.id));
+        setInfoMessage(`Deleted LinkedIn result "${opp.jobTitle}".`);
+        setDeleteTarget(null);
+        await loadJobs(filters);
+        refreshShellData();
+        return;
       } else {
         const ids = deleteTarget.jobIds;
         const result = await batchDeleteJobs(ids);
@@ -398,6 +482,203 @@ function JobsPage() {
     });
     setSortBy('newest');
     loadJobs(EMPTY_FILTERS);
+  };
+
+  const toPostedWithinDays = (datePosted) => {
+    switch (datePosted) {
+      case 'PAST_24H':
+        return 1;
+      case 'PAST_WEEK':
+        return 7;
+      case 'PAST_MONTH':
+        return 30;
+      default:
+        return undefined;
+    }
+  };
+
+  const buildLinkedInOppFilters = (state = linkedInQuery, overrideContentType, overrideDatePosted) => {
+    const cType = overrideContentType ?? state.contentType ?? 'ALL';
+    const dPosted = overrideDatePosted ?? state.datePosted;
+    return {
+      contentType: cType && cType !== 'ALL' ? cType : undefined,
+      postedWithinDays: toPostedWithinDays(dPosted),
+      location: state.locations.includes('India') ? '' : state.locations.join(','),
+      experienceMin: state.experienceMin,
+      experienceMax: state.experienceMax,
+    };
+  };
+
+  const handleLinkedInContentTypeChange = async (nextType) => {
+    setError(null);
+    await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, nextType));
+  };
+
+  const handleLinkedInDatePostedChange = async (nextDatePosted) => {
+    setError(null);
+    await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, undefined, nextDatePosted));
+  };
+
+  const handleLinkedInSearch = async () => {
+    setLinkedInSearching(true);
+    setError(null);
+    setInfoMessage(null);
+    try {
+      const selectedContentType = linkedInQuery.contentType || 'ALL';
+      const payload = {
+        booleanQuery: linkedInQuery.booleanQuery.trim() || DEFAULT_LINKEDIN_QUERY,
+        filter: {
+          searchType: selectedContentType === 'JOBS' ? 'JOBS' : 'POSTS',
+          contentType: selectedContentType,
+          datePosted: linkedInQuery.datePosted,
+          postedBy: linkedInQuery.postedBy,
+          locations: linkedInQuery.locations,
+          experienceMin: linkedInQuery.experienceMin !== '' ? Number(linkedInQuery.experienceMin) : null,
+          experienceMax: linkedInQuery.experienceMax !== '' ? Number(linkedInQuery.experienceMax) : null,
+        },
+        page: 1,
+        maxResults: 15,
+        runAiAnalysis: true,
+      };
+      const result = await searchLinkedInPosts(payload);
+      if (result.status === 'NOT_CONFIGURED' || result.status === 'FAILED' || result.status === 'RATE_LIMITED') {
+        setInfoMessage(result.message || result.errorMessage);
+      } else {
+        setInfoMessage(
+          `LinkedIn ${selectedContentType} search ${result.status}: Discovered ${result.totalDiscovered}, Saved ${result.newPostsSaved} item(s), Extracted ${result.opportunitiesExtracted} result(s), Duplicates skipped: ${result.duplicatesSkipped}.`
+        );
+      }
+      await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, selectedContentType));
+      await loadJobs(filters);
+      refreshShellData();
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'LinkedIn search failed.');
+    } finally {
+      setLinkedInSearching(false);
+    }
+  };
+
+  const handleLinkedInClear = () => {
+    setLinkedInQuery(EMPTY_LINKEDIN_QUERY);
+    loadLinkedInData({});
+  };
+
+  const handleSaveLinkedInConfig = async (name) => {
+    setError(null);
+    try {
+      const selectedContentType = linkedInQuery.contentType || 'ALL';
+      await saveLinkedInConfiguration({
+        name,
+        booleanQuery: linkedInQuery.booleanQuery.trim() || DEFAULT_LINKEDIN_QUERY,
+        searchType: selectedContentType === 'JOBS' ? 'JOBS' : 'POSTS',
+        contentType: selectedContentType,
+        datePosted: linkedInQuery.datePosted,
+        postedBy: linkedInQuery.postedBy,
+        locations: linkedInQuery.locations,
+        experienceMin: linkedInQuery.experienceMin !== '' ? Number(linkedInQuery.experienceMin) : null,
+        experienceMax: linkedInQuery.experienceMax !== '' ? Number(linkedInQuery.experienceMax) : null,
+        isDefault: false,
+      });
+      setInfoMessage(`Saved LinkedIn search query "${name}".`);
+      await loadLinkedInData(buildLinkedInOppFilters());
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to save search query.');
+    }
+  };
+
+  const handleDeleteLinkedInConfig = async (id) => {
+    setError(null);
+    try {
+      await deleteLinkedInConfiguration(id);
+      setInfoMessage('Deleted saved LinkedIn search query.');
+      await loadLinkedInData(buildLinkedInOppFilters());
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to delete saved search query.');
+    }
+  };
+
+  const handleApplyLinkedInConfig = (cfg) => {
+    const nextType = cfg.contentType || (cfg.searchType === 'JOBS' ? 'JOBS' : 'ALL');
+    const nextState = {
+      booleanQuery: cfg.booleanQuery || DEFAULT_LINKEDIN_QUERY,
+      searchType: cfg.searchType || (nextType === 'JOBS' ? 'JOBS' : 'POSTS'),
+      contentType: nextType,
+      datePosted: cfg.datePosted || 'PAST_WEEK',
+      postedBy: cfg.postedBy || 'ANYONE',
+      locations: Array.isArray(cfg.locations) && cfg.locations.length > 0 ? cfg.locations : ['India'],
+      experiencePreset: 'Any',
+      experienceMin: cfg.experienceMin != null ? String(cfg.experienceMin) : '',
+      experienceMax: cfg.experienceMax != null ? String(cfg.experienceMax) : '',
+    };
+    setLinkedInQuery(nextState);
+    loadLinkedInData(buildLinkedInOppFilters(nextState, nextType));
+  };
+
+  const handleImportLinkedInPost = async (payload) => {
+    const created = await importLinkedInPost(payload);
+    setInfoMessage(
+      `Imported LinkedIn ${created.contentType || 'item'} and extracted ${created.opportunities?.length || 0} result(s).`
+    );
+    await loadLinkedInData(buildLinkedInOppFilters());
+    await loadJobs(filters);
+    refreshShellData();
+  };
+
+  const handleAnalyzeLinkedInOpp = async (opp) => {
+    setAnalyzingOppId(opp.id);
+    setError(null);
+    try {
+      if (opp.hiringPostId) {
+        await analyzeLinkedInPost(opp.hiringPostId);
+      }
+      if (opp.jobId) {
+        const result = await analyzeJob(opp.jobId);
+        setAnalysesByJobId((prev) => ({ ...prev, [opp.jobId]: result }));
+      }
+      await loadLinkedInData(buildLinkedInOppFilters());
+      setInfoMessage(`Analyzed "${opp.jobTitle}" and updated resume match score.`);
+      refreshShellData();
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to analyze LinkedIn opportunity.');
+    } finally {
+      setAnalyzingOppId(null);
+    }
+  };
+
+  const handleToggleShortlistOpp = async (opp) => {
+    setError(null);
+    try {
+      const updated = await toggleLinkedInOpportunityShortlist(opp.id, !opp.shortlisted);
+      setLinkedInOpportunities((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      if (selectedOpportunity?.id === updated.id) {
+        setSelectedOpportunity(updated);
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to update shortlist.');
+    }
+  };
+
+  const handlePrepareLinkedInOpp = async (opp) => {
+    if (!opp.jobId) return;
+    setPreparingOppId(opp.id);
+    setError(null);
+    try {
+      const prepared = await prepareApplication({ jobId: opp.jobId });
+      setSelectedOpportunity(null);
+      refreshShellData();
+      navigate('/applications', {
+        state: {
+          openApplicationId: prepared?.id,
+          preparedApplication: prepared,
+        },
+      });
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to prepare application.');
+    } finally {
+      setPreparingOppId(null);
+    }
   };
 
   const handleSearchNaukri = async () => {
@@ -656,10 +937,17 @@ function JobsPage() {
                   size="small"
                   fullWidth
                   value={filters.source}
-                  onChange={(e) => setFilters((prev) => ({ ...prev, source: e.target.value }))}
+                  onChange={(e) => {
+                    const nextSource = e.target.value;
+                    setFilters((prev) => ({ ...prev, source: nextSource }));
+                    if (nextSource === 'LINKEDIN') {
+                      loadLinkedInData(buildLinkedInOppFilters());
+                    }
+                  }}
                 >
                   <MenuItem value="">All</MenuItem>
                   <MenuItem value="NAUKRI">Naukri</MenuItem>
+                  <MenuItem value="LINKEDIN">LinkedIn</MenuItem>
                   <MenuItem value="MANUAL_URL">Manual URL</MenuItem>
                   <MenuItem value="MANUAL_TEXT">Manual Text</MenuItem>
                 </TextField>
@@ -677,6 +965,24 @@ function JobsPage() {
             </Grid>
           </Box>
 
+          {isLinkedInMode && (
+            <LinkedInSearchPanel
+              queryState={linkedInQuery}
+              onChangeQueryState={setLinkedInQuery}
+              onContentTypeChange={handleLinkedInContentTypeChange}
+              onDatePostedChange={handleLinkedInDatePostedChange}
+              capabilities={linkedInCapabilities}
+              configurations={linkedInConfigs}
+              searching={linkedInSearching}
+              onSearch={handleLinkedInSearch}
+              onClear={handleLinkedInClear}
+              onSaveConfig={handleSaveLinkedInConfig}
+              onDeleteConfig={handleDeleteLinkedInConfig}
+              onApplyConfig={handleApplyLinkedInConfig}
+              onImportPost={handleImportLinkedInPost}
+            />
+          )}
+
           {error && (
             <Alert severity="error" sx={{ mt: 2 }} onClose={() => setError(null)}>
               {error}
@@ -691,6 +997,67 @@ function JobsPage() {
       </Card>
 
       {/* Results Surface */}
+      {isLinkedInMode ? (
+        <Card>
+          <Box
+            sx={{
+              px: 2.5,
+              py: 2,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              flexWrap: 'wrap',
+              gap: 1.5,
+            }}
+          >
+            <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center' }}>
+              <WorkOutlineOutlinedIcon color="info" fontSize="small" />
+              <Typography variant="h6" fontWeight={700}>
+                LinkedIn Hiring Opportunities ({linkedInOpportunities.length})
+              </Typography>
+            </Stack>
+            <Typography variant="caption" color="text.secondary">
+              Manual review required — LinkedIn opportunities are never auto-applied.
+            </Typography>
+          </Box>
+          <Divider />
+          {linkedInLoading ? (
+            <LoadingState variant="table" rows={5} />
+          ) : (
+            <>
+              <LinkedInOpportunityList
+                opportunities={paginatedLinkedInOpportunities}
+                contentTypeFilter={linkedInQuery.contentType || 'ALL'}
+                analyzingId={analyzingOppId}
+                preparingId={preparingOppId}
+                deleting={deleting}
+                onViewDetails={(opp) => setSelectedOpportunity(opp)}
+                onAnalyzeWithAi={handleAnalyzeLinkedInOpp}
+                onToggleShortlist={handleToggleShortlistOpp}
+                onPrepareApplication={handlePrepareLinkedInOpp}
+                onDelete={(opp) => setDeleteTarget({ mode: 'linkedin', opportunity: opp })}
+              />
+              {linkedInOpportunities.length > 0 && (
+                <>
+                  <Divider />
+                  <TablePagination
+                    component="div"
+                    count={linkedInOpportunities.length}
+                    page={linkedInPage}
+                    onPageChange={(_, nextPage) => setLinkedInPage(nextPage)}
+                    rowsPerPage={linkedInRowsPerPage}
+                    onRowsPerPageChange={(e) => {
+                      setLinkedInRowsPerPage(parseInt(e.target.value, 10));
+                      setLinkedInPage(0);
+                    }}
+                    rowsPerPageOptions={[5, 10, 25, 50]}
+                  />
+                </>
+              )}
+            </>
+          )}
+        </Card>
+      ) : (
       <Card>
         <Box
           sx={{
@@ -853,6 +1220,7 @@ function JobsPage() {
           </Box>
         )}
       </Card>
+      )}
 
       {/* Import Job Dialog */}
       <Dialog open={importOpen} onClose={() => setImportOpen(false)} maxWidth="md" fullWidth>
@@ -1172,6 +1540,43 @@ function JobsPage() {
                 </Box>
               )}
 
+              {linkedInOppByJobId[selectedJob.id]?.recruiter && (
+                <Box
+                  mb={2}
+                  sx={{
+                    p: 2,
+                    borderRadius: '10px',
+                    border: '1px solid',
+                    borderColor: 'divider',
+                    bgcolor: 'background.default',
+                  }}
+                >
+                  <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                    Recruiter Contact Information (Publicly Provided)
+                  </Typography>
+                  <Grid container spacing={1.5}>
+                    <Grid size={{ xs: 6, sm: 4 }}>
+                      <Typography variant="caption" color="text.secondary">Name</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        {linkedInOppByJobId[selectedJob.id].recruiter.name || 'Not Available'}
+                      </Typography>
+                    </Grid>
+                    <Grid size={{ xs: 6, sm: 4 }}>
+                      <Typography variant="caption" color="text.secondary">Email</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        {linkedInOppByJobId[selectedJob.id].recruiter.email || 'Not Available'}
+                      </Typography>
+                    </Grid>
+                    <Grid size={{ xs: 6, sm: 4 }}>
+                      <Typography variant="caption" color="text.secondary">Phone</Typography>
+                      <Typography variant="body2" fontWeight={600}>
+                        {linkedInOppByJobId[selectedJob.id].recruiter.phone || 'Not Available'}
+                      </Typography>
+                    </Grid>
+                  </Grid>
+                </Box>
+              )}
+
               <Box mb={2}>
                 <Typography variant="subtitle2" fontWeight={600} gutterBottom>
                   Detected Skills
@@ -1208,10 +1613,222 @@ function JobsPage() {
                 <Typography variant="body2">{selectedJob.jobDescription}</Typography>
               </Box>
             </DialogContent>
-            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+            <DialogActions sx={{ px: 2.5, py: 1.75, justifyContent: 'space-between' }}>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteOutlinedIcon />}
+                disabled={deleting}
+                onClick={() => setDeleteTarget({ mode: 'single', job: selectedJob })}
+              >
+                Delete
+              </Button>
               <Button variant="contained" onClick={() => setSelectedJob(null)}>
                 Close
               </Button>
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+
+      {/* LinkedIn Opportunity Details Dialog */}
+      <Dialog
+        open={Boolean(selectedOpportunity)}
+        onClose={() => setSelectedOpportunity(null)}
+        maxWidth="md"
+        fullWidth
+      >
+        {selectedOpportunity && (
+          <>
+            <DialogTitle sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Box>
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 0.5 }}>
+                  <Typography variant="h6" fontWeight={700}>
+                    {selectedOpportunity.jobTitle}
+                  </Typography>
+                  <StatusBadge status="LINKEDIN" />
+                </Stack>
+                <Typography variant="body2" color="text.secondary">
+                  {selectedOpportunity.companyName || 'Not Available'} &bull;{' '}
+                  {selectedOpportunity.location || 'Not Available'}
+                </Typography>
+              </Box>
+              <IconButton onClick={() => setSelectedOpportunity(null)} aria-label="Close" size="small">
+                <CloseIcon fontSize="small" />
+              </IconButton>
+            </DialogTitle>
+            <DialogContent dividers>
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                LinkedIn hiring posts require manual review before applying. Verify contact details and role terms on the original post.
+              </Alert>
+
+              <Grid container spacing={2} mb={2.5}>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <Typography variant="caption" color="text.secondary">Experience</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {formatExperience(selectedOpportunity.experienceMin, selectedOpportunity.experienceMax)}
+                  </Typography>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <Typography variant="caption" color="text.secondary">Work Mode</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {selectedOpportunity.workMode && selectedOpportunity.workMode !== 'UNKNOWN'
+                      ? selectedOpportunity.workMode.replace('_', '-')
+                      : 'Not Available'}
+                  </Typography>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <Typography variant="caption" color="text.secondary">Employment Type</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {selectedOpportunity.employmentType || 'Not Available'}
+                  </Typography>
+                </Grid>
+                <Grid size={{ xs: 6, sm: 3 }}>
+                  <Typography variant="caption" color="text.secondary">Salary</Typography>
+                  <Typography variant="body2" fontWeight={600}>
+                    {selectedOpportunity.salaryText || 'Not Available'}
+                  </Typography>
+                </Grid>
+              </Grid>
+
+              <Box
+                mb={2.5}
+                sx={{
+                  p: 2,
+                  borderRadius: '12px',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  bgcolor: 'background.default',
+                }}
+              >
+                <Typography variant="subtitle2" fontWeight={700} gutterBottom>
+                  Recruiter Contact Details
+                </Typography>
+                <Grid container spacing={1.5}>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Recruiter Name</Typography>
+                    <Typography variant="body2" fontWeight={600}>
+                      {selectedOpportunity.recruiter?.name || selectedOpportunity.postAuthor || 'Not Available'}
+                    </Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Designation</Typography>
+                    <Typography variant="body2" fontWeight={600}>
+                      {selectedOpportunity.recruiter?.designation || 'Not Available'}
+                    </Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Company</Typography>
+                    <Typography variant="body2" fontWeight={600}>
+                      {selectedOpportunity.recruiter?.companyName || selectedOpportunity.companyName || 'Not Available'}
+                    </Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Email Address</Typography>
+                    <Typography
+                      variant="body2"
+                      fontWeight={600}
+                      color={selectedOpportunity.recruiter?.email ? 'success.main' : 'text.secondary'}
+                    >
+                      {selectedOpportunity.recruiter?.email || 'Not Available'}
+                    </Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Phone Number</Typography>
+                    <Typography
+                      variant="body2"
+                      fontWeight={600}
+                      color={selectedOpportunity.recruiter?.phone ? 'success.main' : 'text.secondary'}
+                    >
+                      {selectedOpportunity.recruiter?.phone || 'Not Available'}
+                    </Typography>
+                  </Grid>
+                  <Grid size={{ xs: 12, sm: 4 }}>
+                    <Typography variant="caption" color="text.secondary">Profile URL</Typography>
+                    {selectedOpportunity.recruiter?.linkedinProfileUrl || selectedOpportunity.postAuthorProfileUrl ? (
+                      <Typography variant="body2">
+                        <Link
+                          href={selectedOpportunity.recruiter?.linkedinProfileUrl || selectedOpportunity.postAuthorProfileUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          View LinkedIn Profile
+                        </Link>
+                      </Typography>
+                    ) : (
+                      <Typography variant="body2" color="text.secondary">Not Available</Typography>
+                    )}
+                  </Grid>
+                </Grid>
+              </Box>
+
+              {selectedOpportunity.originalPostUrl && (
+                <Box mb={2}>
+                  <Typography variant="caption" color="text.secondary" display="block">
+                    Original Post Source
+                  </Typography>
+                  <Link href={selectedOpportunity.originalPostUrl} target="_blank" rel="noopener noreferrer">
+                    {selectedOpportunity.originalPostUrl}
+                  </Link>
+                </Box>
+              )}
+
+              <Box mb={2}>
+                <Typography variant="subtitle2" fontWeight={600} gutterBottom>
+                  Required Skills / Technologies
+                </Typography>
+                {selectedOpportunity.requiredSkills?.length > 0 ? (
+                  <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                    {selectedOpportunity.requiredSkills.map((skill) => (
+                      <Chip key={skill} label={skill} size="small" color="primary" variant="outlined" />
+                    ))}
+                  </Stack>
+                ) : (
+                  <Typography variant="body2" color="text.secondary">Not Available</Typography>
+                )}
+              </Box>
+
+              <Divider sx={{ my: 2 }} />
+              <Typography variant="subtitle2" fontWeight={600} gutterBottom>
+                Hiring Summary / Post Excerpt
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'pre-wrap' }}>
+                {selectedOpportunity.hiringSummary || selectedOpportunity.postContentSnippet || 'Not Available'}
+              </Typography>
+            </DialogContent>
+            <DialogActions sx={{ px: 2.5, py: 1.75, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteOutlinedIcon />}
+                disabled={deleting}
+                onClick={() => setDeleteTarget({ mode: 'linkedin', opportunity: selectedOpportunity })}
+              >
+                Delete
+              </Button>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                <Button
+                  variant="outlined"
+                  color="primary"
+                  startIcon={<AutoAwesomeIcon />}
+                  disabled={analyzingOppId === selectedOpportunity.id}
+                  onClick={() => handleAnalyzeLinkedInOpp(selectedOpportunity)}
+                >
+                  Analyze with AI
+                </Button>
+                <Button
+                  variant="outlined"
+                  color="success"
+                  startIcon={<PlaylistAddCheckIcon />}
+                  disabled={preparingOppId === selectedOpportunity.id || !selectedOpportunity.jobId}
+                  onClick={() => handlePrepareLinkedInOpp(selectedOpportunity)}
+                >
+                  Prepare Application for Approval
+                </Button>
+                <Button variant="contained" onClick={() => setSelectedOpportunity(null)}>
+                  Close
+                </Button>
+              </Stack>
             </DialogActions>
           </>
         )}
@@ -1223,12 +1840,16 @@ function JobsPage() {
         title={
           deleteTarget?.mode === 'single'
             ? 'Delete Job?'
-            : `Delete ${deleteTarget?.jobIds?.length || 0} Selected Job(s)?`
+            : deleteTarget?.mode === 'linkedin'
+              ? 'Delete LinkedIn Result?'
+              : `Delete ${deleteTarget?.jobIds?.length || 0} Selected Job(s)?`
         }
         message={
           deleteTarget?.mode === 'single'
             ? `Remove "${deleteTarget.job.title}" at "${deleteTarget.job.companyName}" from your saved job listings?`
-            : `Remove ${deleteTarget?.jobIds?.length || 0} selected job(s) from your saved job listings?`
+            : deleteTarget?.mode === 'linkedin'
+              ? `Remove "${deleteTarget.opportunity.jobTitle}" from your LinkedIn results?`
+              : `Remove ${deleteTarget?.jobIds?.length || 0} selected job(s) from your saved job listings?`
         }
         alertText="Any unsubmitted drafts and analyses for removed jobs will also be deleted. Jobs that have already been Applied are protected and will be skipped."
         confirmLabel="Confirm Delete"

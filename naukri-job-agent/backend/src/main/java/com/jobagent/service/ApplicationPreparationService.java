@@ -393,6 +393,9 @@ public class ApplicationPreparationService {
         if (existing != null && existing.getApplicationType() != null) {
             return existing.getApplicationType();
         }
+        if (job.getSource() == com.jobagent.entity.enums.JobSource.LINKEDIN) {
+            return ApplicationType.EXTERNAL_WEBSITE;
+        }
         if (isExternalJobUrl(job.getJobUrl())) {
             return ApplicationType.EXTERNAL_WEBSITE;
         }
