@@ -1,9 +1,14 @@
 package com.jobagent.util;
 
+import com.jobagent.entity.enums.LinkedInContentType;
+
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.regex.Matcher;
@@ -19,6 +24,7 @@ public final class LinkedInPostExtractionUtil {
     private static final Pattern LINKEDIN_UGC_ID = Pattern.compile("ugcPost[-:](\\d{10,25})");
     private static final Pattern LINKEDIN_SHARE_ID = Pattern.compile("share[-:](\\d{10,25})");
     private static final Pattern LINKEDIN_JOB_ID = Pattern.compile("/jobs/view/(\\d{6,20})");
+    private static final Pattern LINKEDIN_GROUP_ID = Pattern.compile("/groups/(\\d{4,20})");
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,10}\\b"
@@ -97,13 +103,77 @@ public final class LinkedInPostExtractionUtil {
         if (url == null || url.isBlank()) {
             return null;
         }
-        for (Pattern pattern : new Pattern[]{LINKEDIN_ACTIVITY_ID, LINKEDIN_UGC_ID, LINKEDIN_SHARE_ID, LINKEDIN_JOB_ID}) {
+        for (Pattern pattern : new Pattern[]{LINKEDIN_ACTIVITY_ID, LINKEDIN_UGC_ID, LINKEDIN_SHARE_ID, LINKEDIN_JOB_ID, LINKEDIN_GROUP_ID}) {
             Matcher matcher = pattern.matcher(url);
             if (matcher.find()) {
                 return matcher.group(1);
             }
         }
         return null;
+    }
+
+    /**
+     * Classifies a LinkedIn result URL into JOBS, POSTS, or GROUPS.
+     * Never returns ALL — callers use ALL only as a query filter.
+     */
+    public static LinkedInContentType classifyContentType(String url, String content) {
+        if (url != null && !url.isBlank()) {
+            String lower = url.toLowerCase(Locale.ROOT);
+            if (lower.contains("linkedin.com/groups/")) {
+                return LinkedInContentType.GROUPS;
+            }
+            if (lower.contains("linkedin.com/jobs/")) {
+                return LinkedInContentType.JOBS;
+            }
+            if (lower.contains("linkedin.com/posts/")
+                    || lower.contains("linkedin.com/feed/update/")
+                    || lower.contains("linkedin.com/pulse/")) {
+                return LinkedInContentType.POSTS;
+            }
+        }
+        if (content != null && !content.isBlank()) {
+            String lower = content.toLowerCase(Locale.ROOT);
+            if (lower.contains("linkedin group") || (lower.contains("members") && lower.contains("join group"))) {
+                return LinkedInContentType.GROUPS;
+            }
+        }
+        return LinkedInContentType.POSTS;
+    }
+
+    /**
+     * Decodes the exact UTC publication date embedded in LinkedIn 64-bit Snowflake IDs
+     * (activity-, ugcPost-, share-). Returns null for non-Snowflake IDs (e.g., job/group IDs).
+     */
+    public static LocalDate extractPostedDateFromLinkedInUrl(String sourcePostId, String url) {
+        String id = null;
+        if (url != null && !url.isBlank()) {
+            for (Pattern pattern : new Pattern[]{LINKEDIN_ACTIVITY_ID, LINKEDIN_UGC_ID, LINKEDIN_SHARE_ID}) {
+                Matcher matcher = pattern.matcher(url);
+                if (matcher.find()) {
+                    id = matcher.group(1);
+                    break;
+                }
+            }
+        }
+        if (id == null && sourcePostId != null && sourcePostId.matches("\\d{17,22}")) {
+            id = sourcePostId.trim();
+        }
+        if (id == null) {
+            return null;
+        }
+        try {
+            long snowflake = Long.parseUnsignedLong(id);
+            long epochMs = snowflake >>> 22;
+            LocalDate date = Instant.ofEpochMilli(epochMs).atZone(ZoneOffset.UTC).toLocalDate();
+            int year = date.getYear();
+            int maxYear = LocalDate.now(ZoneOffset.UTC).getYear() + 1;
+            if (year >= 2010 && year <= maxYear) {
+                return date;
+            }
+            return null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     public static boolean isValidEmail(String email) {

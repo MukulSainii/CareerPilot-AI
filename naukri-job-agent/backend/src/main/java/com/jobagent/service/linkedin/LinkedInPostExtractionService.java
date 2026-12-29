@@ -136,6 +136,37 @@ public class LinkedInPostExtractionService {
         return new DeterministicPostExtraction(genuine, summary, positions, company, authorType, missing);
     }
 
+    public DeterministicPostExtraction extractGroup(String content, String companyHint) {
+        String text = content == null ? "" : content.trim();
+        String firstLine = text.isEmpty() ? "LinkedIn Group" : text.split("\\R", 2)[0].trim();
+        String groupName = firstLine.replaceAll("\\s*\\|\\s*LinkedIn\\s*$", "").trim();
+        if (groupName.isEmpty()) {
+            groupName = "LinkedIn Group";
+        }
+        if (groupName.length() > 255) {
+            groupName = groupName.substring(0, 255);
+        }
+        String location = extractLocation(text);
+        List<String> skills = extractSkills(text);
+        String summary = LinkedInPostExtractionUtil.sanitizeSnippet(text, 280);
+        String company = firstNonBlank(companyHint, groupName);
+
+        ExtractedPosition groupEntry = new ExtractedPosition(
+                groupName,
+                company,
+                location,
+                null,
+                null,
+                "Community Group",
+                WorkMode.UNKNOWN,
+                null,
+                skills,
+                summary,
+                0.85
+        );
+        return new DeterministicPostExtraction(true, summary, List.of(groupEntry), company, "GROUP", List.of());
+    }
+
     public boolean isGenuineHiringPost(String lowerText) {
         if (lowerText == null || lowerText.isBlank()) {
             return false;

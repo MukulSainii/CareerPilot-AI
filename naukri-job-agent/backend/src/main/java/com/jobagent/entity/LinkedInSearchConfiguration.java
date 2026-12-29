@@ -1,6 +1,7 @@
 package com.jobagent.entity;
 
 import com.jobagent.entity.enums.DatePostedFilter;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.LinkedInSearchType;
 import com.jobagent.entity.enums.PostedByFilter;
 import jakarta.persistence.Column;
@@ -38,6 +39,10 @@ public class LinkedInSearchConfiguration {
     @Enumerated(EnumType.STRING)
     @Column(name = "search_type", nullable = false, length = 20)
     private LinkedInSearchType searchType = LinkedInSearchType.POSTS;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "content_type", nullable = false, length = 20)
+    private LinkedInContentType contentType = LinkedInContentType.ALL;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "date_posted", length = 30)
@@ -117,6 +122,14 @@ public class LinkedInSearchConfiguration {
 
     public void setSearchType(LinkedInSearchType searchType) {
         this.searchType = searchType;
+    }
+
+    public LinkedInContentType getContentType() {
+        return contentType;
+    }
+
+    public void setContentType(LinkedInContentType contentType) {
+        this.contentType = contentType == null ? LinkedInContentType.ALL : contentType;
     }
 
     public DatePostedFilter getDatePosted() {

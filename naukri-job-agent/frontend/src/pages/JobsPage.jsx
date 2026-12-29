@@ -48,6 +48,7 @@ import {
 import {
   analyzeLinkedInPost,
   deleteLinkedInConfiguration,
+  deleteLinkedInOpportunity,
   fetchLinkedInCapabilities,
   fetchLinkedInConfigurations,
   fetchLinkedInOpportunities,
@@ -99,6 +100,7 @@ const EMPTY_FILTERS = {
 const EMPTY_LINKEDIN_QUERY = {
   booleanQuery: DEFAULT_LINKEDIN_QUERY,
   searchType: 'POSTS',
+  contentType: 'ALL',
   datePosted: 'PAST_WEEK',
   postedBy: 'ANYONE',
   locations: ['India'],
@@ -160,9 +162,19 @@ function JobsPage() {
   const [analyzingOppId, setAnalyzingOppId] = useState(null);
   const [preparingOppId, setPreparingOppId] = useState(null);
   const [selectedOpportunity, setSelectedOpportunity] = useState(null);
+  const [linkedInPage, setLinkedInPage] = useState(0);
+  const [linkedInRowsPerPage, setLinkedInRowsPerPage] = useState(10);
 
   const isLinkedInMode = filters.source === 'LINKEDIN';
   const appsByJobId = useMemo(() => getLatestApplicationsByJobMap(applications), [applications]);
+  const paginatedLinkedInOpportunities = useMemo(
+    () =>
+      linkedInOpportunities.slice(
+        linkedInPage * linkedInRowsPerPage,
+        linkedInPage * linkedInRowsPerPage + linkedInRowsPerPage
+      ),
+    [linkedInOpportunities, linkedInPage, linkedInRowsPerPage]
+  );
   const linkedInOppByJobId = useMemo(() => {
     const map = {};
     linkedInOpportunities.forEach((opp) => {
@@ -183,6 +195,7 @@ function JobsPage() {
       if (caps) setLinkedInCapabilities(caps);
       setLinkedInConfigs(Array.isArray(configs) ? configs : []);
       setLinkedInOpportunities(Array.isArray(opps) ? opps : []);
+      setLinkedInPage(0);
     } finally {
       setLinkedInLoading(false);
     }
@@ -353,6 +366,16 @@ function JobsPage() {
         setSelectedJobIds((prev) => prev.filter((id) => id !== job.id));
         if (selectedJob?.id === job.id) setSelectedJob(null);
         setInfoMessage(`Deleted "${job.title}" at "${job.companyName}" from your job listing.`);
+      } else if (deleteTarget.mode === 'linkedin') {
+        const opp = deleteTarget.opportunity;
+        await deleteLinkedInOpportunity(opp.id);
+        if (selectedOpportunity?.id === opp.id) setSelectedOpportunity(null);
+        setLinkedInOpportunities((prev) => prev.filter((item) => item.id !== opp.id));
+        setInfoMessage(`Deleted LinkedIn result "${opp.jobTitle}".`);
+        setDeleteTarget(null);
+        await loadJobs(filters);
+        refreshShellData();
+        return;
       } else {
         const ids = deleteTarget.jobIds;
         const result = await batchDeleteJobs(ids);
@@ -461,15 +484,52 @@ function JobsPage() {
     loadJobs(EMPTY_FILTERS);
   };
 
+  const toPostedWithinDays = (datePosted) => {
+    switch (datePosted) {
+      case 'PAST_24H':
+        return 1;
+      case 'PAST_WEEK':
+        return 7;
+      case 'PAST_MONTH':
+        return 30;
+      default:
+        return undefined;
+    }
+  };
+
+  const buildLinkedInOppFilters = (state = linkedInQuery, overrideContentType, overrideDatePosted) => {
+    const cType = overrideContentType ?? state.contentType ?? 'ALL';
+    const dPosted = overrideDatePosted ?? state.datePosted;
+    return {
+      contentType: cType && cType !== 'ALL' ? cType : undefined,
+      postedWithinDays: toPostedWithinDays(dPosted),
+      location: state.locations.includes('India') ? '' : state.locations.join(','),
+      experienceMin: state.experienceMin,
+      experienceMax: state.experienceMax,
+    };
+  };
+
+  const handleLinkedInContentTypeChange = async (nextType) => {
+    setError(null);
+    await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, nextType));
+  };
+
+  const handleLinkedInDatePostedChange = async (nextDatePosted) => {
+    setError(null);
+    await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, undefined, nextDatePosted));
+  };
+
   const handleLinkedInSearch = async () => {
     setLinkedInSearching(true);
     setError(null);
     setInfoMessage(null);
     try {
+      const selectedContentType = linkedInQuery.contentType || 'ALL';
       const payload = {
         booleanQuery: linkedInQuery.booleanQuery.trim() || DEFAULT_LINKEDIN_QUERY,
         filter: {
-          searchType: linkedInQuery.searchType,
+          searchType: selectedContentType === 'JOBS' ? 'JOBS' : 'POSTS',
+          contentType: selectedContentType,
           datePosted: linkedInQuery.datePosted,
           postedBy: linkedInQuery.postedBy,
           locations: linkedInQuery.locations,
@@ -485,14 +545,10 @@ function JobsPage() {
         setInfoMessage(result.message || result.errorMessage);
       } else {
         setInfoMessage(
-          `LinkedIn search ${result.status}: Discovered ${result.totalDiscovered}, Saved ${result.newPostsSaved} post(s), Extracted ${result.opportunitiesExtracted} opportunity(ies), Duplicates skipped: ${result.duplicatesSkipped}.`
+          `LinkedIn ${selectedContentType} search ${result.status}: Discovered ${result.totalDiscovered}, Saved ${result.newPostsSaved} item(s), Extracted ${result.opportunitiesExtracted} result(s), Duplicates skipped: ${result.duplicatesSkipped}.`
         );
       }
-      await loadLinkedInData({
-        location: linkedInQuery.locations.includes('India') ? '' : linkedInQuery.locations.join(','),
-        experienceMin: linkedInQuery.experienceMin,
-        experienceMax: linkedInQuery.experienceMax,
-      });
+      await loadLinkedInData(buildLinkedInOppFilters(linkedInQuery, selectedContentType));
       await loadJobs(filters);
       refreshShellData();
     } catch (err) {
@@ -510,10 +566,12 @@ function JobsPage() {
   const handleSaveLinkedInConfig = async (name) => {
     setError(null);
     try {
+      const selectedContentType = linkedInQuery.contentType || 'ALL';
       await saveLinkedInConfiguration({
         name,
         booleanQuery: linkedInQuery.booleanQuery.trim() || DEFAULT_LINKEDIN_QUERY,
-        searchType: linkedInQuery.searchType,
+        searchType: selectedContentType === 'JOBS' ? 'JOBS' : 'POSTS',
+        contentType: selectedContentType,
         datePosted: linkedInQuery.datePosted,
         postedBy: linkedInQuery.postedBy,
         locations: linkedInQuery.locations,
@@ -522,7 +580,7 @@ function JobsPage() {
         isDefault: false,
       });
       setInfoMessage(`Saved LinkedIn search query "${name}".`);
-      await loadLinkedInData();
+      await loadLinkedInData(buildLinkedInOppFilters());
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to save search query.');
     }
@@ -533,31 +591,35 @@ function JobsPage() {
     try {
       await deleteLinkedInConfiguration(id);
       setInfoMessage('Deleted saved LinkedIn search query.');
-      await loadLinkedInData();
+      await loadLinkedInData(buildLinkedInOppFilters());
     } catch (err) {
       setError(err.response?.data?.message || err.message || 'Failed to delete saved search query.');
     }
   };
 
   const handleApplyLinkedInConfig = (cfg) => {
-    setLinkedInQuery({
+    const nextType = cfg.contentType || (cfg.searchType === 'JOBS' ? 'JOBS' : 'ALL');
+    const nextState = {
       booleanQuery: cfg.booleanQuery || DEFAULT_LINKEDIN_QUERY,
-      searchType: cfg.searchType || 'POSTS',
+      searchType: cfg.searchType || (nextType === 'JOBS' ? 'JOBS' : 'POSTS'),
+      contentType: nextType,
       datePosted: cfg.datePosted || 'PAST_WEEK',
       postedBy: cfg.postedBy || 'ANYONE',
       locations: Array.isArray(cfg.locations) && cfg.locations.length > 0 ? cfg.locations : ['India'],
       experiencePreset: 'Any',
       experienceMin: cfg.experienceMin != null ? String(cfg.experienceMin) : '',
       experienceMax: cfg.experienceMax != null ? String(cfg.experienceMax) : '',
-    });
+    };
+    setLinkedInQuery(nextState);
+    loadLinkedInData(buildLinkedInOppFilters(nextState, nextType));
   };
 
   const handleImportLinkedInPost = async (payload) => {
     const created = await importLinkedInPost(payload);
     setInfoMessage(
-      `Imported LinkedIn post and extracted ${created.opportunities?.length || 0} opportunity(ies).`
+      `Imported LinkedIn ${created.contentType || 'item'} and extracted ${created.opportunities?.length || 0} result(s).`
     );
-    await loadLinkedInData();
+    await loadLinkedInData(buildLinkedInOppFilters());
     await loadJobs(filters);
     refreshShellData();
   };
@@ -573,7 +635,7 @@ function JobsPage() {
         const result = await analyzeJob(opp.jobId);
         setAnalysesByJobId((prev) => ({ ...prev, [opp.jobId]: result }));
       }
-      await loadLinkedInData();
+      await loadLinkedInData(buildLinkedInOppFilters());
       setInfoMessage(`Analyzed "${opp.jobTitle}" and updated resume match score.`);
       refreshShellData();
     } catch (err) {
@@ -879,7 +941,7 @@ function JobsPage() {
                     const nextSource = e.target.value;
                     setFilters((prev) => ({ ...prev, source: nextSource }));
                     if (nextSource === 'LINKEDIN') {
-                      loadLinkedInData();
+                      loadLinkedInData(buildLinkedInOppFilters());
                     }
                   }}
                 >
@@ -907,6 +969,8 @@ function JobsPage() {
             <LinkedInSearchPanel
               queryState={linkedInQuery}
               onChangeQueryState={setLinkedInQuery}
+              onContentTypeChange={handleLinkedInContentTypeChange}
+              onDatePostedChange={handleLinkedInDatePostedChange}
               capabilities={linkedInCapabilities}
               configurations={linkedInConfigs}
               searching={linkedInSearching}
@@ -960,15 +1024,37 @@ function JobsPage() {
           {linkedInLoading ? (
             <LoadingState variant="table" rows={5} />
           ) : (
-            <LinkedInOpportunityList
-              opportunities={linkedInOpportunities}
-              analyzingId={analyzingOppId}
-              preparingId={preparingOppId}
-              onViewDetails={(opp) => setSelectedOpportunity(opp)}
-              onAnalyzeWithAi={handleAnalyzeLinkedInOpp}
-              onToggleShortlist={handleToggleShortlistOpp}
-              onPrepareApplication={handlePrepareLinkedInOpp}
-            />
+            <>
+              <LinkedInOpportunityList
+                opportunities={paginatedLinkedInOpportunities}
+                contentTypeFilter={linkedInQuery.contentType || 'ALL'}
+                analyzingId={analyzingOppId}
+                preparingId={preparingOppId}
+                deleting={deleting}
+                onViewDetails={(opp) => setSelectedOpportunity(opp)}
+                onAnalyzeWithAi={handleAnalyzeLinkedInOpp}
+                onToggleShortlist={handleToggleShortlistOpp}
+                onPrepareApplication={handlePrepareLinkedInOpp}
+                onDelete={(opp) => setDeleteTarget({ mode: 'linkedin', opportunity: opp })}
+              />
+              {linkedInOpportunities.length > 0 && (
+                <>
+                  <Divider />
+                  <TablePagination
+                    component="div"
+                    count={linkedInOpportunities.length}
+                    page={linkedInPage}
+                    onPageChange={(_, nextPage) => setLinkedInPage(nextPage)}
+                    rowsPerPage={linkedInRowsPerPage}
+                    onRowsPerPageChange={(e) => {
+                      setLinkedInRowsPerPage(parseInt(e.target.value, 10));
+                      setLinkedInPage(0);
+                    }}
+                    rowsPerPageOptions={[5, 10, 25, 50]}
+                  />
+                </>
+              )}
+            </>
           )}
         </Card>
       ) : (
@@ -1734,12 +1820,16 @@ function JobsPage() {
         title={
           deleteTarget?.mode === 'single'
             ? 'Delete Job?'
-            : `Delete ${deleteTarget?.jobIds?.length || 0} Selected Job(s)?`
+            : deleteTarget?.mode === 'linkedin'
+              ? 'Delete LinkedIn Result?'
+              : `Delete ${deleteTarget?.jobIds?.length || 0} Selected Job(s)?`
         }
         message={
           deleteTarget?.mode === 'single'
             ? `Remove "${deleteTarget.job.title}" at "${deleteTarget.job.companyName}" from your saved job listings?`
-            : `Remove ${deleteTarget?.jobIds?.length || 0} selected job(s) from your saved job listings?`
+            : deleteTarget?.mode === 'linkedin'
+              ? `Remove "${deleteTarget.opportunity.jobTitle}" from your LinkedIn results?`
+              : `Remove ${deleteTarget?.jobIds?.length || 0} selected job(s) from your saved job listings?`
         }
         alertText="Any unsubmitted drafts and analyses for removed jobs will also be deleted. Jobs that have already been Applied are protected and will be skipped."
         confirmLabel="Confirm Delete"

@@ -1,6 +1,7 @@
 package com.jobagent.dto;
 
 import com.jobagent.entity.enums.DatePostedFilter;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.LinkedInSearchType;
 import com.jobagent.entity.enums.PostedByFilter;
 import jakarta.validation.constraints.Max;
@@ -21,6 +22,7 @@ public record LinkedInSearchConfigurationRequest(
         String booleanQuery,
 
         LinkedInSearchType searchType,
+        LinkedInContentType contentType,
         DatePostedFilter datePosted,
         LocalDate customDateFrom,
         LocalDate customDateTo,
@@ -36,8 +38,15 @@ public record LinkedInSearchConfigurationRequest(
         Boolean isDefault
 ) {
     public LinkedInSearchConfigurationRequest {
+        if (contentType == null) {
+            contentType = searchType == LinkedInSearchType.JOBS
+                    ? LinkedInContentType.JOBS
+                    : LinkedInContentType.ALL;
+        }
         if (searchType == null) {
-            searchType = LinkedInSearchType.POSTS;
+            searchType = contentType == LinkedInContentType.JOBS
+                    ? LinkedInSearchType.JOBS
+                    : LinkedInSearchType.POSTS;
         }
         if (datePosted == null) {
             datePosted = DatePostedFilter.PAST_WEEK;

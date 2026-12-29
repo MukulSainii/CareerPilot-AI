@@ -9,6 +9,7 @@ import com.jobagent.entity.HiringPost;
 import com.jobagent.entity.Job;
 import com.jobagent.entity.RecruiterContact;
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.WorkMode;
 import com.jobagent.exception.AiProcessingException;
 import com.jobagent.exception.ResourceNotFoundException;
@@ -126,6 +127,23 @@ public class HiringPostAnalysisService {
     }
 
     private HiringPostAnalysisResponse runAnalysis(HiringPost post, boolean allowAi) {
+        if (post.getContentType() == LinkedInContentType.GROUPS) {
+            var group = extractionService.extractGroup(post.getContent(), post.getCompanyName());
+            post.setAuthorType("GROUP");
+            Map<String, Double> conf = new LinkedHashMap<>();
+            conf.put("overall", 0.85);
+            return new HiringPostAnalysisResponse(
+                    post.getId(),
+                    false,
+                    SOURCE_FALLBACK,
+                    group.summary(),
+                    group.positions(),
+                    null,
+                    List.of(),
+                    conf,
+                    Instant.now()
+            );
+        }
         if (allowAi && aiAnalysisGateway.isAvailable()) {
             try {
                 HiringPostAnalysisResponse aiResult = aiAnalysisGateway.analyzeHiringPost(post);
@@ -250,10 +268,17 @@ public class HiringPostAnalysisService {
         opp.setRequiredSkills(pos.requiredSkills() == null ? new ArrayList<>() : pos.requiredSkills());
         opp.setHiringSummary(pos.summary() != null && !pos.summary().isBlank() ? pos.summary() : postSummary);
         opp.setSource(post.getSource() != null ? post.getSource() : JobSource.LINKEDIN);
+        opp.setContentType(post.getContentType() != null ? post.getContentType() : LinkedInContentType.POSTS);
         opp.setPostedDate(post.getPostedDate());
         opp.setRecruiterContact(contact);
         if (pos.confidence() != null) {
             opp.setConfidenceScore(BigDecimal.valueOf(pos.confidence()));
+        }
+
+        // Groups are community listings, not individual job applications, so don't create Job rows for them
+        if (opp.getContentType() == LinkedInContentType.GROUPS) {
+            opp.setJob(null);
+            return hiringOpportunityRepository.save(opp);
         }
 
         // Reuse or create linked Job record so existing Resume Matching & Review workflow work seamlessly

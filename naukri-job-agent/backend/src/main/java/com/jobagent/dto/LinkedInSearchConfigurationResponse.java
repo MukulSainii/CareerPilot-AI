@@ -1,6 +1,7 @@
 package com.jobagent.dto;
 
 import com.jobagent.entity.enums.DatePostedFilter;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.LinkedInSearchType;
 import com.jobagent.entity.enums.PostedByFilter;
 
@@ -13,6 +14,7 @@ public record LinkedInSearchConfigurationResponse(
         String name,
         String booleanQuery,
         LinkedInSearchType searchType,
+        LinkedInContentType contentType,
         DatePostedFilter datePosted,
         LocalDate customDateFrom,
         LocalDate customDateTo,

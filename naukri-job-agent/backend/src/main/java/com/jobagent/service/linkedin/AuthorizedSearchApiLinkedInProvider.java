@@ -3,6 +3,7 @@ package com.jobagent.service.linkedin;
 import com.jobagent.dto.LinkedInSearchFilter;
 import com.jobagent.dto.SourceCapabilitiesResponse;
 import com.jobagent.entity.enums.DatePostedFilter;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.util.LinkedInPostExtractionUtil;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,7 +103,9 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
                 configured,
                 configured,
                 true,
-                false,
+                true,
+                true,
+                List.of("ALL", "JOBS", "POSTS", "GROUPS"),
                 configured,
                 false,
                 false,
@@ -110,10 +113,10 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
                 true,
                 false,
                 true,
-                "Complies with LinkedIn access rules: only public search-indexed posts or user-pasted public post content are processed. No direct scraping, login cookies, or CAPTCHA bypass is used.",
+                "Complies with LinkedIn access rules: only public search-indexed content (jobs, posts, groups) or user-pasted public content is processed. No direct scraping, login cookies, or CAPTCHA bypass is used.",
                 configured
-                        ? "Active provider: " + displayName + ". Experience range is extracted from post text and applied as a post-result filter."
-                        : "Set GOOGLE_CSE_API_KEY + GOOGLE_CSE_CX, SERPAPI_API_KEY, or TAVILY_API_KEY in .env to enable live search of public LinkedIn hiring posts. Manual Post Import works immediately without an API key."
+                        ? "Active provider: " + displayName + ". Supports Content Type: All, Jobs, Posts, and Groups. Experience range is extracted from content and applied as a post-result filter."
+                        : "Set SERPAPI_API_KEY or TAVILY_API_KEY in .env to enable live search of public LinkedIn content (Jobs, Posts, Groups). Manual Post Import works immediately without an API key."
         );
     }
 
@@ -141,13 +144,36 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
         }
 
         String scopedQuery = buildScopedQuery(booleanQuery, filter);
+        LinkedInContentType requestedType = filter != null && filter.contentType() != null
+                ? filter.contentType()
+                : LinkedInContentType.ALL;
         try {
-            return switch (active) {
+            ProviderSearchResult rawResult = switch (active) {
                 case "google_cse" -> searchGoogleCse(scopedQuery, filter, page, maxResults, cancelled);
                 case "serpapi" -> searchSerpApi(scopedQuery, filter, page, maxResults, cancelled);
-                case "tavily" -> searchTavily(scopedQuery, filter, maxResults, cancelled);
+                case "tavily" -> searchTavily(booleanQuery, filter, maxResults, cancelled);
                 default -> new ProviderSearchResult(false, false, false, 0, "Unsupported provider: " + active, List.of());
             };
+            if (!rawResult.success() || rawResult.posts().isEmpty()) {
+                return rawResult;
+            }
+            // Enforce strict content-type & known postedDate filtering
+            List<DiscoveredPost> filtered = rawResult.posts().stream()
+                    .filter(p -> requestedType == LinkedInContentType.ALL || p.contentType() == requestedType)
+                    .filter(p -> isWithinDateFilter(p.postedDate(), filter))
+                    .toList();
+            return new ProviderSearchResult(
+                    rawResult.success(),
+                    rawResult.rateLimited(),
+                    rawResult.cancelled(),
+                    rawResult.pagesFetched(),
+                    "Discovered " + filtered.size() + " LinkedIn " + requestedType.name().toLowerCase(Locale.ROOT)
+                            + " result(s) via " + active
+                            + (rawResult.posts().size() > filtered.size()
+                            ? " (filtered out " + (rawResult.posts().size() - filtered.size()) + " outside type/date filter)."
+                            : "."),
+                    filtered
+            );
         } catch (RateLimitException ex) {
             log.warn("LinkedIn search provider '{}' rate-limited: {}", active, ex.getMessage());
             return new ProviderSearchResult(false, true, false, 0, "Provider rate limit reached. Please wait and retry: " + ex.getMessage(), List.of());
@@ -158,7 +184,16 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
     }
 
     String buildScopedQuery(String booleanQuery, LinkedInSearchFilter filter) {
-        StringBuilder sb = new StringBuilder("site:linkedin.com/posts ");
+        LinkedInContentType contentType = filter != null && filter.contentType() != null
+                ? filter.contentType()
+                : LinkedInContentType.ALL;
+        String siteClause = switch (contentType) {
+            case JOBS -> "site:linkedin.com/jobs/view";
+            case POSTS -> "(site:linkedin.com/posts OR site:linkedin.com/feed/update)";
+            case GROUPS -> "site:linkedin.com/groups";
+            case ALL -> "(site:linkedin.com/posts OR site:linkedin.com/jobs/view OR site:linkedin.com/groups)";
+        };
+        StringBuilder sb = new StringBuilder(siteClause).append(" ");
         sb.append("(").append(booleanQuery.trim()).append(")");
         if (filter != null && filter.locations() != null && !filter.locations().isEmpty()) {
             List<String> validLocs = filter.locations().stream()
@@ -289,7 +324,8 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
                 LocalDate parsedDate = parseRelativeDate(rawDate);
                 if (parsedDate != null) {
                     post = new DiscoveredPost(post.sourcePostId(), post.postUrl(), post.content(),
-                            parsedDate, post.authorName(), post.authorProfileUrl(), post.authorDesignation(), post.companyName());
+                            parsedDate, post.authorName(), post.authorProfileUrl(), post.authorDesignation(),
+                            post.companyName(), post.contentType());
                 }
                 results.add(post);
             }
@@ -304,22 +340,50 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
     }
 
     private ProviderSearchResult searchTavily(
-            String scopedQuery,
+            String booleanQuery,
             LinkedInSearchFilter filter,
             int maxResults,
             BooleanSupplier cancelled) throws Exception {
         if (cancelled.getAsBoolean()) {
             return new ProviderSearchResult(true, false, true, 0, "Search cancelled by user.", List.of());
         }
+        LinkedInContentType contentType = filter != null && filter.contentType() != null
+                ? filter.contentType()
+                : LinkedInContentType.ALL;
+        List<String> includeDomains = switch (contentType) {
+            case POSTS -> List.of("linkedin.com/posts", "linkedin.com/feed/update");
+            case JOBS -> List.of("linkedin.com/jobs/view");
+            case GROUPS -> List.of("linkedin.com/groups");
+            case ALL -> List.of("linkedin.com/posts", "linkedin.com/jobs/view", "linkedin.com/groups");
+        };
+
+        StringBuilder tavilyQuery = new StringBuilder(booleanQuery.trim());
+        if (filter != null && filter.locations() != null && !filter.locations().isEmpty()) {
+            List<String> validLocs = filter.locations().stream()
+                    .filter(l -> l != null && !l.isBlank())
+                    .map(String::trim)
+                    .toList();
+            if (!validLocs.isEmpty()) {
+                tavilyQuery.append(" ").append(String.join(" OR ", validLocs));
+            }
+        }
+
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("api_key", tavilyApiKey);
-        payload.put("query", scopedQuery);
+        payload.put("query", tavilyQuery.toString());
         payload.put("search_depth", "advanced");
-        payload.put("max_results", Math.min(maxResults, 20));
-        payload.put("include_domains", List.of("linkedin.com"));
-        Integer days = toDays(filter == null ? null : filter.datePosted());
-        if (days != null) {
-            payload.put("days", days);
+        payload.put("max_results", Math.min(Math.max(maxResults, 10), 20));
+        payload.put("include_domains", includeDomains);
+
+        DatePostedFilter dateFilter = filter == null ? null : filter.datePosted();
+        String timeRange = toTavilyTimeRange(dateFilter);
+        if (timeRange != null) {
+            payload.put("time_range", timeRange);
+        } else if (dateFilter == DatePostedFilter.CUSTOM && filter.customDateFrom() != null) {
+            payload.put("start_date", filter.customDateFrom().toString());
+            if (filter.customDateTo() != null) {
+                payload.put("end_date", filter.customDateTo().toString());
+            }
         }
 
         String jsonBody = objectMapper.writeValueAsString(payload);
@@ -340,11 +404,20 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
                 if (link == null || content == null || content.isBlank()) {
                     continue;
                 }
-                results.add(toDiscoveredPost(link, title, content));
+                DiscoveredPost post = toDiscoveredPost(link, title, content);
+                if (post.postedDate() == null) {
+                    LocalDate pubDate = parseIsoDate(textOrNull(item, "published_date"));
+                    if (pubDate != null) {
+                        post = new DiscoveredPost(post.sourcePostId(), post.postUrl(), post.content(),
+                                pubDate, post.authorName(), post.authorProfileUrl(), post.authorDesignation(),
+                                post.companyName(), post.contentType());
+                    }
+                }
+                results.add(post);
             }
         }
         return new ProviderSearchResult(true, false, false, 1,
-                "Discovered " + results.size() + " public LinkedIn post(s) via Tavily Search API.", results);
+                "Discovered " + results.size() + " public LinkedIn result(s) via Tavily Search API.", results);
     }
 
     private String executeWithRetry(HttpRequest request, BooleanSupplier cancelled) throws Exception {
@@ -389,26 +462,84 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
 
     private DiscoveredPost toDiscoveredPost(String link, String title, String snippet) {
         String sourcePostId = LinkedInPostExtractionUtil.extractSourcePostId(null, link);
-        String authorName = extractAuthorFromTitle(title);
         String content = (title != null && !title.isBlank() ? title.trim() + "\n" : "") + snippet.trim();
-        LocalDate postedDate = parseRelativeDate(snippet);
-        return new DiscoveredPost(sourcePostId, link, content, postedDate, authorName, null, null, null);
+        LinkedInContentType contentType = LinkedInPostExtractionUtil.classifyContentType(link, content);
+        String authorName = contentType == LinkedInContentType.GROUPS ? null : extractAuthorFromTitle(title);
+        // Prefer exact Snowflake ID date over fuzzy relative text
+        LocalDate postedDate = LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(sourcePostId, link);
+        if (postedDate == null) {
+            postedDate = parseRelativeDate(snippet);
+        }
+        return new DiscoveredPost(sourcePostId, link, content, postedDate, authorName, null, null, null, contentType);
     }
 
-    private String extractAuthorFromTitle(String title) {
+    String extractAuthorFromTitle(String title) {
         if (title == null || title.isBlank()) {
             return null;
         }
-        Matcher m = LINKEDIN_TITLE_AUTHOR_PATTERN.matcher(title.trim());
+        String trimmed = title.trim();
+        // LinkedIn posts frequently use "#hashtag #hashtag ... | Author Name"
+        if (trimmed.contains("|")) {
+            String[] parts = trimmed.split("\\|");
+            if (parts.length >= 2) {
+                String left = parts[0].trim();
+                String right = parts[1].trim();
+                if (left.startsWith("#") && !right.isEmpty() && right.length() <= 80
+                        && !right.toLowerCase(Locale.ROOT).contains("linkedin")) {
+                    return right;
+                }
+            }
+        }
+        Matcher m = LINKEDIN_TITLE_AUTHOR_PATTERN.matcher(trimmed);
         if (m.find()) {
             String candidate = m.group(1).trim();
             if (!candidate.isEmpty() && candidate.length() <= 80
+                    && !candidate.startsWith("#")
                     && !candidate.toLowerCase(Locale.ROOT).contains("linkedin")
                     && !candidate.toLowerCase(Locale.ROOT).startsWith("hiring")) {
                 return candidate;
             }
         }
         return null;
+    }
+
+    boolean isWithinDateFilter(LocalDate postedDate, LinkedInSearchFilter filter) {
+        if (postedDate == null || filter == null || filter.datePosted() == null) {
+            return true;
+        }
+        LocalDate today = LocalDate.now();
+        return switch (filter.datePosted()) {
+            case PAST_24H -> !postedDate.isBefore(today.minusDays(1));
+            case PAST_WEEK -> !postedDate.isBefore(today.minusDays(7));
+            case PAST_MONTH -> !postedDate.isBefore(today.minusDays(30));
+            case CUSTOM -> (filter.customDateFrom() == null || !postedDate.isBefore(filter.customDateFrom()))
+                    && (filter.customDateTo() == null || !postedDate.isAfter(filter.customDateTo()));
+            case ANY -> true;
+        };
+    }
+
+    private LocalDate parseIsoDate(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        try {
+            if (trimmed.length() >= 10) {
+                return LocalDate.parse(trimmed.substring(0, 10));
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private String toTavilyTimeRange(DatePostedFilter filter) {
+        if (filter == null) return null;
+        return switch (filter) {
+            case PAST_24H -> "day";
+            case PAST_WEEK -> "week";
+            case PAST_MONTH -> "month";
+            default -> null;
+        };
     }
 
     private LocalDate parseRelativeDate(String text) {
@@ -447,16 +578,6 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
             case PAST_24H -> "qdr:d";
             case PAST_WEEK -> "qdr:w";
             case PAST_MONTH -> "qdr:m";
-            default -> null;
-        };
-    }
-
-    private Integer toDays(DatePostedFilter filter) {
-        if (filter == null) return null;
-        return switch (filter) {
-            case PAST_24H -> 1;
-            case PAST_WEEK -> 7;
-            case PAST_MONTH -> 30;
             default -> null;
         };
     }

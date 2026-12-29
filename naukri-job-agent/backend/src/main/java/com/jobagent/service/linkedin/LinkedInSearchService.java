@@ -13,17 +13,24 @@ import com.jobagent.dto.RecruiterContactResponse;
 import com.jobagent.dto.SourceCapabilitiesResponse;
 import com.jobagent.entity.HiringOpportunity;
 import com.jobagent.entity.HiringPost;
+import com.jobagent.entity.Job;
 import com.jobagent.entity.JobAnalysis;
+import com.jobagent.entity.JobApplication;
 import com.jobagent.entity.LinkedInSearchConfiguration;
 import com.jobagent.entity.LinkedInSearchExecution;
 import com.jobagent.entity.RecruiterContact;
+import com.jobagent.entity.enums.ApplicationStatus;
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.SearchExecutionStatus;
+import com.jobagent.exception.ApprovalViolationException;
 import com.jobagent.exception.DuplicateResourceException;
 import com.jobagent.exception.ResourceNotFoundException;
+import com.jobagent.repository.ApplicationRepository;
 import com.jobagent.repository.HiringOpportunityRepository;
 import com.jobagent.repository.HiringPostRepository;
 import com.jobagent.repository.JobAnalysisRepository;
+import com.jobagent.repository.JobRepository;
 import com.jobagent.repository.LinkedInSearchConfigurationRepository;
 import com.jobagent.repository.LinkedInSearchExecutionRepository;
 import com.jobagent.repository.RecruiterContactRepository;
@@ -58,8 +65,11 @@ public class LinkedInSearchService {
     private final LinkedInSearchConfigurationRepository configRepository;
     private final LinkedInSearchExecutionRepository executionRepository;
     private final JobAnalysisRepository jobAnalysisRepository;
+    private final JobRepository jobRepository;
+    private final ApplicationRepository applicationRepository;
     private final JobSourceIntegrationService integrationService;
     private final HiringPostAnalysisService analysisService;
+    private final LinkedInUrlAvailabilityChecker urlAvailabilityChecker;
 
     private final Map<String, AtomicBoolean> cancellationFlags = new ConcurrentHashMap<>();
     private final Map<String, Instant> recentQueries = new ConcurrentHashMap<>();
@@ -71,16 +81,22 @@ public class LinkedInSearchService {
             LinkedInSearchConfigurationRepository configRepository,
             LinkedInSearchExecutionRepository executionRepository,
             JobAnalysisRepository jobAnalysisRepository,
+            JobRepository jobRepository,
+            ApplicationRepository applicationRepository,
             JobSourceIntegrationService integrationService,
-            HiringPostAnalysisService analysisService) {
+            HiringPostAnalysisService analysisService,
+            LinkedInUrlAvailabilityChecker urlAvailabilityChecker) {
         this.hiringPostRepository = hiringPostRepository;
         this.hiringOpportunityRepository = hiringOpportunityRepository;
         this.recruiterContactRepository = recruiterContactRepository;
         this.configRepository = configRepository;
         this.executionRepository = executionRepository;
         this.jobAnalysisRepository = jobAnalysisRepository;
+        this.jobRepository = jobRepository;
+        this.applicationRepository = applicationRepository;
         this.integrationService = integrationService;
         this.analysisService = analysisService;
+        this.urlAvailabilityChecker = urlAvailabilityChecker;
     }
 
     public SourceCapabilitiesResponse getCapabilities() {
@@ -110,7 +126,12 @@ public class LinkedInSearchService {
         }
 
         // Guard against accidental duplicate identical search clicks within 5 seconds
-        String dedupKey = request.booleanQuery().trim().toLowerCase(Locale.ROOT) + "|" + request.page();
+        LinkedInContentType requestedType = request.filter() != null && request.filter().contentType() != null
+                ? request.filter().contentType()
+                : LinkedInContentType.ALL;
+        String dedupKey = request.booleanQuery().trim().toLowerCase(Locale.ROOT)
+                + "|" + requestedType.name()
+                + "|" + request.page();
         Instant lastRun = recentQueries.get(dedupKey);
         if (lastRun != null && lastRun.plusSeconds(5).isAfter(Instant.now())) {
             execution.setStatus(SearchExecutionStatus.RATE_LIMITED);
@@ -137,6 +158,7 @@ public class LinkedInSearchService {
 
             int newPosts = 0;
             int duplicates = 0;
+            int unavailableSkipped = 0;
             int opportunitiesCount = 0;
             List<HiringOpportunityResponse> extractedOpps = new ArrayList<>();
 
@@ -149,12 +171,26 @@ public class LinkedInSearchService {
                     duplicates++;
                     continue;
                 }
+                if (urlAvailabilityChecker.check(discovered.postUrl())
+                        == LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE) {
+                    unavailableSkipped++;
+                    log.info("Skipping unavailable/login-walled LinkedIn URL: {}", discovered.postUrl());
+                    continue;
+                }
+                LinkedInContentType itemType = discovered.contentType() != null
+                        ? discovered.contentType()
+                        : LinkedInPostExtractionUtil.classifyContentType(discovered.postUrl(), discovered.content());
+                java.time.LocalDate effectiveDate = discovered.postedDate() != null
+                        ? discovered.postedDate()
+                        : LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(
+                                discovered.sourcePostId(), discovered.postUrl());
                 HiringPost post = persistNewPost(
                         JobSource.LINKEDIN,
+                        itemType,
                         discovered.sourcePostId(),
                         discovered.postUrl(),
                         discovered.content(),
-                        discovered.postedDate(),
+                        effectiveDate,
                         discovered.authorName(),
                         discovered.authorProfileUrl(),
                         discovered.authorDesignation(),
@@ -167,7 +203,8 @@ public class LinkedInSearchService {
                 analysisService.analyzeAndPersist(post, Boolean.TRUE.equals(request.runAiAnalysis()));
                 List<HiringOpportunity> postOpps = hiringOpportunityRepository.findDetailedByPostId(post.getId());
                 for (HiringOpportunity opp : postOpps) {
-                    if (integrationService.matchesFilter(opp, request.filter())) {
+                    boolean typeMatches = requestedType == LinkedInContentType.ALL || opp.getContentType() == requestedType;
+                    if (typeMatches && integrationService.matchesFilter(opp, request.filter())) {
                         opportunitiesCount++;
                         extractedOpps.add(toOpportunityResponse(opp));
                     }
@@ -194,7 +231,12 @@ public class LinkedInSearchService {
                 execution.setStatus(SearchExecutionStatus.COMPLETED);
             }
             executionRepository.save(execution);
-            return toExecutionResponse(execution, result.message(), extractedOpps, capabilities);
+            String finalMessage = result.message();
+            if (unavailableSkipped > 0) {
+                finalMessage = (finalMessage == null ? "" : finalMessage + " ")
+                        + "Skipped " + unavailableSkipped + " unavailable or deleted LinkedIn link(s).";
+            }
+            return toExecutionResponse(execution, finalMessage, extractedOpps, capabilities);
         } finally {
             cancellationFlags.remove(execId);
         }
@@ -237,12 +279,19 @@ public class LinkedInSearchService {
             throw new DuplicateResourceException("This LinkedIn hiring post has already been imported.");
         }
 
+        LinkedInContentType contentType = request.contentType() != null && request.contentType() != LinkedInContentType.ALL
+                ? request.contentType()
+                : LinkedInPostExtractionUtil.classifyContentType(request.postUrl(), request.content());
+        java.time.LocalDate effectiveDate = request.postedDate() != null
+                ? request.postedDate()
+                : LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(postId, request.postUrl());
         HiringPost post = persistNewPost(
                 source,
+                contentType,
                 postId,
                 request.postUrl(),
                 request.content().trim(),
-                request.postedDate(),
+                effectiveDate,
                 request.authorName(),
                 request.authorProfileUrl(),
                 request.authorDesignation(),
@@ -257,8 +306,14 @@ public class LinkedInSearchService {
 
     @Transactional(readOnly = true)
     public List<HiringPostResponse> listPosts(String query, Integer postedWithinDays) {
+        return listPosts(query, postedWithinDays, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<HiringPostResponse> listPosts(String query, Integer postedWithinDays, LinkedInContentType contentType) {
         List<HiringPost> posts = hiringPostRepository.findAllByOrderByCreatedAtDesc();
         return posts.stream()
+                .filter(p -> contentType == null || contentType == LinkedInContentType.ALL || p.getContentType() == contentType)
                 .filter(p -> query == null || query.isBlank()
                         || p.getContent().toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT))
                         || (p.getCompanyName() != null && p.getCompanyName().toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT))))
@@ -289,7 +344,21 @@ public class LinkedInSearchService {
             Integer experienceMax,
             Integer postedWithinDays,
             Boolean shortlistedOnly) {
+        return listOpportunities(title, company, location, experienceMin, experienceMax, postedWithinDays, shortlistedOnly, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<HiringOpportunityResponse> listOpportunities(
+            String title,
+            String company,
+            String location,
+            Integer experienceMin,
+            Integer experienceMax,
+            Integer postedWithinDays,
+            Boolean shortlistedOnly,
+            LinkedInContentType contentType) {
         return hiringOpportunityRepository.findAllDetailedOrderByCreatedAtDesc().stream()
+                .filter(o -> contentType == null || contentType == LinkedInContentType.ALL || o.getContentType() == contentType)
                 .filter(o -> title == null || title.isBlank()
                         || o.getJobTitle().toLowerCase(Locale.ROOT).contains(title.trim().toLowerCase(Locale.ROOT)))
                 .filter(o -> company == null || company.isBlank()
@@ -297,10 +366,36 @@ public class LinkedInSearchService {
                 .filter(o -> location == null || location.isBlank()
                         || integrationService.matchesLocations(o, List.of(location.split(","))))
                 .filter(o -> integrationService.matchesExperienceRange(o, experienceMin, experienceMax))
-                .filter(o -> integrationService.matchesPostedWithinDays(o, postedWithinDays))
+                .filter(o -> matchesEffectivePostedWithinDays(o, postedWithinDays))
                 .filter(o -> !Boolean.TRUE.equals(shortlistedOnly) || Boolean.TRUE.equals(o.getShortlisted()))
                 .map(this::toOpportunityResponse)
                 .toList();
+    }
+
+    private boolean matchesEffectivePostedWithinDays(HiringOpportunity opp, Integer postedWithinDays) {
+        if (postedWithinDays == null || postedWithinDays <= 0) {
+            return true;
+        }
+        java.time.LocalDate effectiveDate = resolveEffectivePostedDate(opp);
+        if (effectiveDate == null) {
+            return false;
+        }
+        return !effectiveDate.isBefore(java.time.LocalDate.now().minusDays(postedWithinDays));
+    }
+
+    private java.time.LocalDate resolveEffectivePostedDate(HiringOpportunity opp) {
+        if (opp.getPostedDate() != null) {
+            return opp.getPostedDate();
+        }
+        HiringPost post = opp.getHiringPost();
+        if (post == null) {
+            return null;
+        }
+        if (post.getPostedDate() != null) {
+            return post.getPostedDate();
+        }
+        return LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(
+                post.getSourcePostId(), post.getPostUrl());
     }
 
     @Transactional
@@ -311,6 +406,42 @@ public class LinkedInSearchService {
         opp.setShortlisted(next);
         hiringOpportunityRepository.save(opp);
         return toOpportunityResponse(opp);
+    }
+
+    @Transactional
+    public void deleteOpportunity(Long opportunityId) {
+        HiringOpportunity opp = hiringOpportunityRepository.findById(opportunityId)
+                .orElseThrow(() -> new ResourceNotFoundException("Hiring opportunity not found with id: " + opportunityId));
+
+        Job linkedJob = opp.getJob();
+        if (linkedJob != null) {
+            JobApplication application = applicationRepository.findByJobId(linkedJob.getId()).orElse(null);
+            if (application != null) {
+                if (application.getApplicationStatus() == ApplicationStatus.APPLIED) {
+                    throw new ApprovalViolationException(
+                            "Cannot delete '" + opp.getJobTitle() + "' because an application has already been submitted. "
+                                    + "Applied job history must be preserved.");
+                }
+                applicationRepository.delete(application);
+                applicationRepository.flush();
+            }
+        }
+
+        Long postId = opp.getHiringPost() != null ? opp.getHiringPost().getId() : null;
+        hiringOpportunityRepository.delete(opp);
+        hiringOpportunityRepository.flush();
+
+        if (linkedJob != null) {
+            jobRepository.delete(linkedJob);
+            jobRepository.flush();
+        }
+
+        // Remove the parent HiringPost if no remaining opportunities reference it
+        if (postId != null && hiringOpportunityRepository.findByHiringPostIdOrderByIdAsc(postId).isEmpty()) {
+            hiringPostRepository.findById(postId).ifPresent(hiringPostRepository::delete);
+        }
+
+        log.info("Deleted LinkedIn opportunity id={} title='{}'", opportunityId, opp.getJobTitle());
     }
 
     @Transactional(readOnly = true)
@@ -346,6 +477,7 @@ public class LinkedInSearchService {
         entity.setName(request.name().trim());
         entity.setBooleanQuery(request.booleanQuery().trim());
         entity.setSearchType(request.searchType());
+        entity.setContentType(request.contentType() != null ? request.contentType() : LinkedInContentType.ALL);
         entity.setDatePosted(request.datePosted());
         entity.setCustomDateFrom(request.customDateFrom());
         entity.setCustomDateTo(request.customDateTo());
@@ -382,6 +514,7 @@ public class LinkedInSearchService {
 
     private HiringPost persistNewPost(
             JobSource source,
+            LinkedInContentType contentType,
             String sourcePostId,
             String postUrl,
             String content,
@@ -394,6 +527,7 @@ public class LinkedInSearchService {
             String searchProvider) {
         HiringPost post = new HiringPost();
         post.setSource(source);
+        post.setContentType(contentType != null && contentType != LinkedInContentType.ALL ? contentType : LinkedInContentType.POSTS);
         post.setSourcePostId(sourcePostId != null && !sourcePostId.isBlank() ? sourcePostId.trim() : null);
         post.setPostUrl(postUrl != null && !postUrl.isBlank() ? postUrl.trim() : null);
         String normalizedUrl = LinkedInPostExtractionUtil.normalizeUrl(postUrl);
@@ -419,6 +553,7 @@ public class LinkedInSearchService {
         return new HiringPostResponse(
                 post.getId(),
                 post.getSource(),
+                post.getContentType(),
                 post.getSourcePostId(),
                 post.getPostUrl(),
                 post.getContent(),
@@ -456,6 +591,7 @@ public class LinkedInSearchService {
                 opp.getId(),
                 post.getId(),
                 jobId,
+                opp.getContentType(),
                 opp.getJobTitle(),
                 opp.getCompanyName(),
                 opp.getLocation(),
@@ -467,7 +603,7 @@ public class LinkedInSearchService {
                 opp.getRequiredSkills(),
                 opp.getHiringSummary(),
                 opp.getSource(),
-                opp.getPostedDate(),
+                resolveEffectivePostedDate(opp),
                 opp.getShortlisted(),
                 opp.getConfidenceScore(),
                 post.getPostUrl(),
@@ -510,6 +646,7 @@ public class LinkedInSearchService {
                 c.getName(),
                 c.getBooleanQuery(),
                 c.getSearchType(),
+                c.getContentType(),
                 c.getDatePosted(),
                 c.getCustomDateFrom(),
                 c.getCustomDateTo(),
@@ -565,6 +702,7 @@ public class LinkedInSearchService {
         Map<String, Object> map = new LinkedHashMap<>();
         if (filter == null) return map;
         map.put("searchType", filter.searchType().name());
+        map.put("contentType", filter.contentType().name());
         map.put("datePosted", filter.datePosted().name());
         map.put("postedBy", filter.postedBy().name());
         map.put("locations", filter.locations());

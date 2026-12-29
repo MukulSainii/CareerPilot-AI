@@ -1,6 +1,7 @@
 package com.jobagent.dto;
 
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
@@ -36,11 +37,16 @@ public record LinkedInPostImportRequest(
 
         JobSource source,
 
+        LinkedInContentType contentType,
+
         Boolean runAiAnalysis
 ) {
     public LinkedInPostImportRequest {
         if (source == null) {
             source = JobSource.LINKEDIN;
+        }
+        if (contentType == LinkedInContentType.ALL) {
+            contentType = null;
         }
         if (runAiAnalysis == null) {
             runAiAnalysis = Boolean.TRUE;

@@ -19,6 +19,7 @@ import {
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome';
 import BookmarkIcon from '@mui/icons-material/Bookmark';
 import BookmarkBorderIcon from '@mui/icons-material/BookmarkBorder';
+import DeleteOutlinedIcon from '@mui/icons-material/DeleteOutlined';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import VisibilityIcon from '@mui/icons-material/Visibility';
@@ -26,23 +27,36 @@ import MatchScoreIndicator from './MatchScoreIndicator';
 import StatusBadge from './StatusBadge';
 import { formatExperience } from '../utils/applicationFormatters';
 
+const CONTENT_TYPE_META = {
+  JOBS: { label: 'Job', color: 'primary' },
+  POSTS: { label: 'Post', color: 'info' },
+  GROUPS: { label: 'Group', color: 'secondary' },
+};
+
 function LinkedInOpportunityList({
   opportunities = [],
+  contentTypeFilter = 'ALL',
   analyzingId = null,
   preparingId = null,
+  deleting = false,
   onViewDetails,
   onAnalyzeWithAi,
   onToggleShortlist,
   onPrepareApplication,
+  onDelete,
 }) {
   if (opportunities.length === 0) {
+    const emptyLabel =
+      contentTypeFilter && contentTypeFilter !== 'ALL'
+        ? `No LinkedIn ${contentTypeFilter.toLowerCase()} results found`
+        : 'No LinkedIn results yet';
     return (
       <Box sx={{ p: 4, textAlign: 'center' }}>
         <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-          No LinkedIn hiring opportunities yet
+          {emptyLabel}
         </Typography>
         <Typography variant="body2" color="text.secondary">
-          Configure an authorized search API provider to run live queries, or click &ldquo;Import Public Post&rdquo; to extract roles and recruiter contacts directly.
+          Try running &ldquo;Search LinkedIn&rdquo; with your selected Content Type, switch to &ldquo;All&rdquo;, or import a public LinkedIn link directly.
         </Typography>
       </Box>
     );
@@ -69,6 +83,8 @@ function LinkedInOpportunityList({
             const email = rec?.email || 'Not Available';
             const phone = rec?.phone || 'Not Available';
             const recName = rec?.name || opp.postAuthor || 'Not Available';
+            const isGroup = opp.contentType === 'GROUPS';
+            const typeMeta = CONTENT_TYPE_META[opp.contentType] || CONTENT_TYPE_META.POSTS;
 
             return (
               <TableRow key={opp.id} hover>
@@ -116,7 +132,16 @@ function LinkedInOpportunityList({
                 </TableCell>
                 <TableCell>
                   <Stack spacing={0.5} sx={{ alignItems: 'flex-start' }}>
-                    <StatusBadge status="LINKEDIN" />
+                    <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center' }}>
+                      <StatusBadge status="LINKEDIN" />
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        color={typeMeta.color}
+                        label={typeMeta.label}
+                        sx={{ height: 22, fontSize: '0.7rem', fontWeight: 600 }}
+                      />
+                    </Stack>
                     {opp.originalPostUrl && (
                       <Link
                         href={opp.originalPostUrl}
@@ -125,7 +150,7 @@ function LinkedInOpportunityList({
                         variant="caption"
                         sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.3 }}
                       >
-                        Original Post <OpenInNewIcon sx={{ fontSize: 12 }} />
+                        {isGroup ? 'Open Group' : 'Original Post'} <OpenInNewIcon sx={{ fontSize: 12 }} />
                       </Link>
                     )}
                   </Stack>
@@ -196,6 +221,19 @@ function LinkedInOpportunityList({
                         >
                           Prepare
                         </Button>
+                      </span>
+                    </Tooltip>
+                    <Tooltip title="Delete Opportunity">
+                      <span>
+                        <IconButton
+                          size="small"
+                          color="error"
+                          disabled={deleting}
+                          onClick={() => onDelete?.(opp)}
+                          aria-label={`Delete ${opp.jobTitle}`}
+                        >
+                          <DeleteOutlinedIcon fontSize="small" />
+                        </IconButton>
                       </span>
                     </Tooltip>
                   </Stack>

@@ -1,8 +1,10 @@
 package com.jobagent.controller;
 
 import com.jobagent.dto.HiringOpportunityResponse;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.service.linkedin.LinkedInSearchService;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -30,9 +32,10 @@ public class HiringOpportunityController {
             @RequestParam(required = false) Integer experienceMin,
             @RequestParam(required = false) Integer experienceMax,
             @RequestParam(required = false) Integer postedWithinDays,
-            @RequestParam(required = false) Boolean shortlistedOnly) {
+            @RequestParam(required = false) Boolean shortlistedOnly,
+            @RequestParam(required = false) LinkedInContentType contentType) {
         return ResponseEntity.ok(linkedInSearchService.listOpportunities(
-                title, company, location, experienceMin, experienceMax, postedWithinDays, shortlistedOnly
+                title, company, location, experienceMin, experienceMax, postedWithinDays, shortlistedOnly, contentType
         ));
     }
 
@@ -41,5 +44,11 @@ public class HiringOpportunityController {
             @PathVariable Long id,
             @RequestParam(required = false) Boolean shortlisted) {
         return ResponseEntity.ok(linkedInSearchService.toggleShortlist(id, shortlisted));
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> deleteOpportunity(@PathVariable Long id) {
+        linkedInSearchService.deleteOpportunity(id);
+        return ResponseEntity.noContent().build();
     }
 }

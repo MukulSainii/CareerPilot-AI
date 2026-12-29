@@ -1,6 +1,7 @@
 package com.jobagent.entity;
 
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -32,6 +33,10 @@ public class HiringPost {
     @Enumerated(EnumType.STRING)
     @Column(name = "source", nullable = false, length = 40)
     private JobSource source = JobSource.LINKEDIN;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "content_type", nullable = false, length = 20)
+    private LinkedInContentType contentType = LinkedInContentType.POSTS;
 
     @Column(name = "source_post_id", length = 150)
     private String sourcePostId;
@@ -140,6 +145,14 @@ public class HiringPost {
 
     public void setSource(JobSource source) {
         this.source = source;
+    }
+
+    public LinkedInContentType getContentType() {
+        return contentType;
+    }
+
+    public void setContentType(LinkedInContentType contentType) {
+        this.contentType = contentType == null ? LinkedInContentType.POSTS : contentType;
     }
 
     public String getSourcePostId() {

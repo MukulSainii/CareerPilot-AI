@@ -1,8 +1,14 @@
 package com.jobagent.service.linkedin;
 
+import com.jobagent.dto.LinkedInSearchFilter;
+import com.jobagent.entity.enums.DatePostedFilter;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.WorkMode;
 import com.jobagent.util.LinkedInPostExtractionUtil;
 import org.junit.jupiter.api.Test;
+
+import java.time.LocalDate;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -67,5 +73,96 @@ class LinkedInPostExtractionAndContactTest {
 
         assertThat(LinkedInPostExtractionUtil.isValidLinkedInProfileUrl("https://www.linkedin.com/in/recruiter-name")).isTrue();
         assertThat(LinkedInPostExtractionUtil.isValidLinkedInProfileUrl("https://evil.example.com/in/fake")).isFalse();
+    }
+
+    @Test
+    void classifiesContentTypesAndBuildsContentTypeScopedQueries() {
+        assertThat(LinkedInPostExtractionUtil.classifyContentType(
+                "https://in.linkedin.com/jobs/view/java-developer-at-evtaar-4325367804", "Java Developer"))
+                .isEqualTo(LinkedInContentType.JOBS);
+        assertThat(LinkedInPostExtractionUtil.classifyContentType(
+                "https://www.linkedin.com/posts/alice_java-activity-1234567890123456789-abcd", "Hiring Java dev"))
+                .isEqualTo(LinkedInContentType.POSTS);
+        assertThat(LinkedInPostExtractionUtil.classifyContentType(
+                "https://www.linkedin.com/groups/12345678/", "Java Developers India | LinkedIn"))
+                .isEqualTo(LinkedInContentType.GROUPS);
+        assertThat(LinkedInPostExtractionUtil.extractSourcePostId(null, "https://www.linkedin.com/groups/12345678/"))
+                .isEqualTo("12345678");
+
+        var provider = new AuthorizedSearchApiLinkedInProvider("none", "", "", "", "", 5000);
+        String q = "(\"Java Developer\") AND Hiring";
+
+        String allQ = provider.buildScopedQuery(q, new LinkedInSearchFilter(null, LinkedInContentType.ALL, null, null, null, null, List.of("India"), null, null));
+        assertThat(allQ).contains("site:linkedin.com/posts").contains("site:linkedin.com/jobs/view").contains("site:linkedin.com/groups");
+
+        String jobsQ = provider.buildScopedQuery(q, new LinkedInSearchFilter(null, LinkedInContentType.JOBS, null, null, null, null, List.of("Pune"), null, null));
+        assertThat(jobsQ).startsWith("site:linkedin.com/jobs/view ").doesNotContain("site:linkedin.com/groups").contains("Pune");
+
+        String postsQ = provider.buildScopedQuery(q, new LinkedInSearchFilter(null, LinkedInContentType.POSTS, null, null, null, null, List.of("Bangalore"), null, null));
+        assertThat(postsQ).contains("site:linkedin.com/posts").doesNotContain("site:linkedin.com/jobs/view").contains("Bangalore");
+
+        String groupsQ = provider.buildScopedQuery(q, new LinkedInSearchFilter(null, LinkedInContentType.GROUPS, null, null, null, null, List.of("India"), null, null));
+        assertThat(groupsQ).startsWith("site:linkedin.com/groups ").doesNotContain("site:linkedin.com/jobs/view");
+    }
+
+    @Test
+    void decodesLinkedInSnowflakeDatesFixesHashtagAuthorAndFiltersStaleDates() {
+        // Real Albireo Recruiters activity ID -> 2026-11-12
+        assertThat(LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(
+                null,
+                "https://www.linkedin.com/posts/dhruv-gupta-304987121_java-fullstack-activity-7526653773641986048-O8W0"))
+                .isEqualTo(LocalDate.of(2026, 11, 12));
+
+        // Real recent activity ID -> 2026-12-28
+        assertThat(LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(
+                null,
+                "https://www.linkedin.com/posts/priyagupta9034_we-are-hiring-activity-7543191246580760577-8mIa"))
+                .isEqualTo(LocalDate.of(2026, 12, 28));
+
+        // Non-snowflake job ID returns null safely
+        assertThat(LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(
+                "4325367804",
+                "https://in.linkedin.com/jobs/view/java-developer-at-evtaar-4325367804"))
+                .isNull();
+
+        var provider = new AuthorizedSearchApiLinkedInProvider("none", "", "", "", "", 5000);
+        // Hashtag-prefixed title picks author AFTER pipe
+        assertThat(provider.extractAuthorFromTitle("#java #fullstack #hiring | Dhruv Gupta"))
+                .isEqualTo("Dhruv Gupta");
+        assertThat(provider.extractAuthorFromTitle("Priya Nair on LinkedIn: We are hiring"))
+                .isEqualTo("Priya Nair");
+
+        var past24h = new LinkedInSearchFilter(null, LinkedInContentType.POSTS, DatePostedFilter.PAST_24H, null, null, null, List.of("India"), null, null);
+        assertThat(provider.isWithinDateFilter(LocalDate.now(), past24h)).isTrue();
+        assertThat(provider.isWithinDateFilter(LocalDate.now().minusDays(1), past24h)).isTrue();
+        assertThat(provider.isWithinDateFilter(LocalDate.now().minusDays(40), past24h)).isFalse();
+    }
+
+    @Test
+    void classifiesPublicUrlAvailabilityWithoutDroppingInconclusiveResponses() {
+        var checker = new LinkedInUrlAvailabilityChecker(true, 2000);
+        assertThat(checker.classifyResponse(200, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.AVAILABLE);
+        assertThat(checker.classifyResponse(302, "https://www.linkedin.com/posts/live-post"))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.AVAILABLE);
+
+        assertThat(checker.classifyResponse(404, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE);
+        assertThat(checker.classifyResponse(410, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE);
+        assertThat(checker.classifyResponse(302, "https://www.linkedin.com/signup/cold-join?session_redirect=..."))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE);
+        assertThat(checker.classifyResponse(302, "https://www.linkedin.com/login?session_redirect=..."))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE);
+        assertThat(checker.classifyResponse(302, "https://www.linkedin.com/authwall"))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNAVAILABLE);
+
+        // Rate-limit / bot throttle / 5xx remain UNKNOWN so real posts are not falsely dropped
+        assertThat(checker.classifyResponse(429, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNKNOWN);
+        assertThat(checker.classifyResponse(999, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNKNOWN);
+        assertThat(checker.classifyResponse(503, null))
+                .isEqualTo(LinkedInUrlAvailabilityChecker.AvailabilityStatus.UNKNOWN);
     }
 }

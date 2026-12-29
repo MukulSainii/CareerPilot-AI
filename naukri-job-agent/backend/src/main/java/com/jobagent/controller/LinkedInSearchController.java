@@ -9,6 +9,7 @@ import com.jobagent.dto.LinkedInSearchExecutionResponse;
 import com.jobagent.dto.LinkedInSearchRequest;
 import com.jobagent.dto.RecruiterContactResponse;
 import com.jobagent.dto.SourceCapabilitiesResponse;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.service.linkedin.LinkedInSearchService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -65,8 +66,9 @@ public class LinkedInSearchController {
     @GetMapping("/posts")
     public ResponseEntity<List<HiringPostResponse>> listPosts(
             @RequestParam(required = false) String query,
-            @RequestParam(required = false) Integer postedWithinDays) {
-        return ResponseEntity.ok(linkedInSearchService.listPosts(query, postedWithinDays));
+            @RequestParam(required = false) Integer postedWithinDays,
+            @RequestParam(required = false) LinkedInContentType contentType) {
+        return ResponseEntity.ok(linkedInSearchService.listPosts(query, postedWithinDays, contentType));
     }
 
     @GetMapping("/posts/{id}")

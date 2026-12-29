@@ -1,6 +1,7 @@
 package com.jobagent.dto;
 
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 import com.jobagent.entity.enums.WorkMode;
 
 import java.math.BigDecimal;
@@ -12,6 +13,7 @@ public record HiringOpportunityResponse(
         Long id,
         Long hiringPostId,
         Long jobId,
+        LinkedInContentType contentType,
         String jobTitle,
         String companyName,
         String location,

@@ -9,6 +9,8 @@ public record SourceCapabilitiesResponse(
         boolean liveSearchAvailable,
         boolean supportsSearchTypePosts,
         boolean supportsSearchTypeJobs,
+        boolean supportsSearchTypeGroups,
+        List<String> supportedContentTypes,
         boolean supportsDateFilter,
         boolean supportsCustomDateRange,
         boolean supportsPostedByFilter,

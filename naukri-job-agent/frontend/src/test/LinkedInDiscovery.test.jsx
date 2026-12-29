@@ -97,4 +97,78 @@ describe('LinkedIn discovery integration in JobsPage', () => {
       expect(screen.getByText(/Manual review before applying/i)).toBeInTheDocument();
     });
   });
+
+  it('shows Content Type dropdown with All, Jobs, Posts, Groups (no Events/Services) and passes selected filter', async () => {
+    const fetchOppsSpy = vi.spyOn(linkedinService, 'fetchLinkedInOpportunities');
+    const searchSpy = vi.spyOn(linkedinService, 'searchLinkedInPosts').mockResolvedValue({
+      status: 'COMPLETED',
+      totalDiscovered: 1,
+      newPostsSaved: 1,
+      opportunitiesExtracted: 1,
+      duplicatesSkipped: 0,
+    });
+
+    render(
+      <MemoryRouter>
+        <JobsPage />
+      </MemoryRouter>
+    );
+
+    const sourceSelect = await screen.findByLabelText(/Source/i);
+    fireEvent.mouseDown(sourceSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'LinkedIn' }));
+
+    const contentTypeSelect = await screen.findByLabelText(/Content Type/i);
+    fireEvent.mouseDown(contentTypeSelect);
+
+    expect(await screen.findByRole('option', { name: 'All' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Jobs' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Posts' })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Groups' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Events' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Services' })).not.toBeInTheDocument();
+
+    // Select Groups and confirm backend filter call includes contentType: 'GROUPS'
+    fireEvent.click(screen.getByRole('option', { name: 'Groups' }));
+
+    await waitFor(() => {
+      expect(fetchOppsSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ contentType: 'GROUPS' })
+      );
+    });
+
+    // Running search passes selected contentType to backend search endpoint
+    fireEvent.click(screen.getByRole('button', { name: /Search LinkedIn/i }));
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filter: expect.objectContaining({ contentType: 'GROUPS' }),
+        })
+      );
+    });
+  });
+
+  it('supports deleting a LinkedIn opportunity with confirmation dialog', async () => {
+    const deleteSpy = vi.spyOn(linkedinService, 'deleteLinkedInOpportunity').mockResolvedValue();
+
+    render(
+      <MemoryRouter>
+        <JobsPage />
+      </MemoryRouter>
+    );
+
+    const sourceSelect = await screen.findByLabelText(/Source/i);
+    fireEvent.mouseDown(sourceSelect);
+    fireEvent.click(await screen.findByRole('option', { name: 'LinkedIn' }));
+
+    const deleteBtn = await screen.findByLabelText('Delete Java Full Stack Developer');
+    fireEvent.click(deleteBtn);
+
+    fireEvent.click(await screen.findByRole('button', { name: /Confirm Delete/i }));
+
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith(11);
+      expect(screen.getByText(/Deleted LinkedIn result "Java Full Stack Developer"/i)).toBeInTheDocument();
+    });
+  });
 });

@@ -2,6 +2,7 @@ package com.jobagent.service.linkedin;
 
 import com.jobagent.dto.LinkedInSearchFilter;
 import com.jobagent.dto.SourceCapabilitiesResponse;
+import com.jobagent.entity.enums.LinkedInContentType;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -37,8 +38,20 @@ public interface LinkedInPostSearchProvider {
             String authorName,
             String authorProfileUrl,
             String authorDesignation,
-            String companyName
+            String companyName,
+            LinkedInContentType contentType
     ) {
+        public DiscoveredPost(
+                String sourcePostId,
+                String postUrl,
+                String content,
+                LocalDate postedDate,
+                String authorName,
+                String authorProfileUrl,
+                String authorDesignation,
+                String companyName) {
+            this(sourcePostId, postUrl, content, postedDate, authorName, authorProfileUrl, authorDesignation, companyName, null);
+        }
     }
 
     record ProviderSearchResult(

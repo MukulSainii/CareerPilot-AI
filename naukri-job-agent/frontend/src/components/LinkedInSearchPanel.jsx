@@ -54,9 +54,17 @@ export const EXPERIENCE_PRESETS = [
   { label: '8+ years', min: '8', max: '' },
 ];
 
+export const LINKEDIN_CONTENT_TYPE_OPTIONS = [
+  { value: 'ALL', label: 'All' },
+  { value: 'JOBS', label: 'Jobs' },
+  { value: 'POSTS', label: 'Posts' },
+  { value: 'GROUPS', label: 'Groups' },
+];
+
 const EMPTY_POST_IMPORT = {
   postUrl: '',
   content: '',
+  contentType: '',
   postedDate: '',
   authorName: '',
   authorProfileUrl: '',
@@ -68,6 +76,8 @@ const EMPTY_POST_IMPORT = {
 function LinkedInSearchPanel({
   queryState,
   onChangeQueryState,
+  onContentTypeChange,
+  onDatePostedChange,
   capabilities,
   configurations = [],
   searching = false,
@@ -89,7 +99,6 @@ function LinkedInSearchPanel({
   const [importError, setImportError] = useState(null);
 
   const liveSearchAvailable = Boolean(capabilities?.liveSearchAvailable);
-  const supportsJobsType = Boolean(capabilities?.supportsSearchTypeJobs);
   const supportsCustomDate = Boolean(capabilities?.supportsCustomDateRange);
   const supportsPostedBy = Boolean(capabilities?.supportsPostedByFilter);
 
@@ -141,6 +150,7 @@ function LinkedInSearchPanel({
         companyName: importForm.companyName.trim() || null,
         searchQuery: queryState.booleanQuery,
         source: 'LINKEDIN',
+        contentType: importForm.contentType || null,
         runAiAnalysis: importForm.runAiAnalysis,
       });
       setImportForm(EMPTY_POST_IMPORT);
@@ -267,16 +277,25 @@ function LinkedInSearchPanel({
         <Grid size={{ xs: 6, sm: 4, md: 2 }}>
           <TextField
             select
-            label="Search Type"
+            label="Content Type"
             size="small"
             fullWidth
-            value={queryState.searchType}
-            onChange={(e) => onChangeQueryState((prev) => ({ ...prev, searchType: e.target.value }))}
+            value={queryState.contentType || 'ALL'}
+            onChange={(e) => {
+              const nextType = e.target.value;
+              onChangeQueryState((prev) => ({
+                ...prev,
+                contentType: nextType,
+                searchType: nextType === 'JOBS' ? 'JOBS' : 'POSTS',
+              }));
+              onContentTypeChange?.(nextType);
+            }}
           >
-            <MenuItem value="POSTS">Posts</MenuItem>
-            <MenuItem value="JOBS" disabled={!supportsJobsType}>
-              Jobs {!supportsJobsType ? '(Unsupported)' : ''}
-            </MenuItem>
+            {LINKEDIN_CONTENT_TYPE_OPTIONS.map((opt) => (
+              <MenuItem key={opt.value} value={opt.value}>
+                {opt.label}
+              </MenuItem>
+            ))}
           </TextField>
         </Grid>
 
@@ -287,7 +306,11 @@ function LinkedInSearchPanel({
             size="small"
             fullWidth
             value={queryState.datePosted}
-            onChange={(e) => onChangeQueryState((prev) => ({ ...prev, datePosted: e.target.value }))}
+            onChange={(e) => {
+              const nextDate = e.target.value;
+              onChangeQueryState((prev) => ({ ...prev, datePosted: nextDate }));
+              onDatePostedChange?.(nextDate);
+            }}
           >
             <MenuItem value="PAST_24H">Past 24 hours</MenuItem>
             <MenuItem value="PAST_WEEK">Past week</MenuItem>
@@ -471,7 +494,7 @@ function LinkedInSearchPanel({
               </Alert>
             )}
             <Grid container spacing={2}>
-              <Grid size={{ xs: 12, sm: 8 }}>
+              <Grid size={{ xs: 12, sm: 6 }}>
                 <TextField
                   label="Original LinkedIn Post URL"
                   placeholder="https://www.linkedin.com/posts/..."
@@ -480,7 +503,21 @@ function LinkedInSearchPanel({
                   onChange={(e) => setImportForm((p) => ({ ...p, postUrl: e.target.value }))}
                 />
               </Grid>
-              <Grid size={{ xs: 12, sm: 4 }}>
+              <Grid size={{ xs: 6, sm: 3 }}>
+                <TextField
+                  select
+                  label="Content Type"
+                  fullWidth
+                  value={importForm.contentType}
+                  onChange={(e) => setImportForm((p) => ({ ...p, contentType: e.target.value }))}
+                >
+                  <MenuItem value="">Auto-detect</MenuItem>
+                  <MenuItem value="JOBS">Jobs</MenuItem>
+                  <MenuItem value="POSTS">Posts</MenuItem>
+                  <MenuItem value="GROUPS">Groups</MenuItem>
+                </TextField>
+              </Grid>
+              <Grid size={{ xs: 6, sm: 3 }}>
                 <TextField
                   label="Posted Date"
                   type="date"

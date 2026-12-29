@@ -58,6 +58,10 @@ export async function toggleLinkedInOpportunityShortlist(id, shortlisted) {
   return response.data;
 }
 
+export async function deleteLinkedInOpportunity(id) {
+  await api.delete(`/linkedin/opportunities/${id}`);
+}
+
 export async function fetchLinkedInRecruiters(params = {}) {
   const response = await api.get('/linkedin/recruiters', { params });
   return response.data;

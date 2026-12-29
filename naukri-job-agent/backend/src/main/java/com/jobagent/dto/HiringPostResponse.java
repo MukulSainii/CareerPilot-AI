@@ -1,6 +1,7 @@
 package com.jobagent.dto;
 
 import com.jobagent.entity.enums.JobSource;
+import com.jobagent.entity.enums.LinkedInContentType;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -10,6 +11,7 @@ import java.util.Map;
 public record HiringPostResponse(
         Long id,
         JobSource source,
+        LinkedInContentType contentType,
         String sourcePostId,
         String postUrl,
         String content,

@@ -47,7 +47,9 @@ class LinkedInControllerIntegrationTest {
         mockMvc.perform(get("/api/linkedin/capabilities"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.supportsSearchTypePosts").value(true))
-                .andExpect(jsonPath("$.supportsSearchTypeJobs").value(false))
+                .andExpect(jsonPath("$.supportsSearchTypeJobs").value(true))
+                .andExpect(jsonPath("$.supportsSearchTypeGroups").value(true))
+                .andExpect(jsonPath("$.supportedContentTypes.length()").value(4))
                 .andExpect(jsonPath("$.supportsNativeExperienceFilter").value(false))
                 .andExpect(jsonPath("$.experienceAppliedAsPostFilter").value(true));
 
@@ -211,5 +213,111 @@ class LinkedInControllerIntegrationTest {
         long cfgId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asLong();
         mockMvc.perform(delete("/api/linkedin/search-configurations/{id}", cfgId))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void filtersLinkedInResultsByContentTypeAllJobsPostsAndGroups() throws Exception {
+        String jobPayload = """
+                {
+                  "postUrl": "https://in.linkedin.com/jobs/view/java-developer-at-evtaar-9988776655",
+                  "content": "Evtaar hiring Java Developer (Spring Boot) in Pune. Experience: 3-5 years.",
+                  "companyName": "Evtaar",
+                  "runAiAnalysis": false
+                }
+                """;
+        String postPayload = """
+                {
+                  "postUrl": "https://www.linkedin.com/posts/demo_java-activity-7399999999999999999-test",
+                  "content": "We are hiring a Spring Boot Developer in Bangalore! Drop CV at hr@demo.in",
+                  "authorName": "Riya Mehta",
+                  "runAiAnalysis": false
+                }
+                """;
+        String groupPayload = """
+                {
+                  "postUrl": "https://www.linkedin.com/groups/55443322/",
+                  "content": "Java & Spring Boot Developers India | LinkedIn\\nCommunity group for Java hiring updates and openings.",
+                  "runAiAnalysis": false
+                }
+                """;
+
+        mockMvc.perform(post("/api/linkedin/posts/import").contentType(MediaType.APPLICATION_JSON).content(jobPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.contentType").value("JOBS"));
+
+        mockMvc.perform(post("/api/linkedin/posts/import").contentType(MediaType.APPLICATION_JSON).content(postPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.contentType").value("POSTS"));
+
+        mockMvc.perform(post("/api/linkedin/posts/import").contentType(MediaType.APPLICATION_JSON).content(groupPayload))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.contentType").value("GROUPS"))
+                .andExpect(jsonPath("$.opportunities[0].jobId").isEmpty());
+
+        // ALL (and omitted param for backward compatibility) returns all 3 types
+        mockMvc.perform(get("/api/linkedin/opportunities"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3));
+        mockMvc.perform(get("/api/linkedin/opportunities").param("contentType", "ALL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(3));
+
+        // JOBS returns only job listing
+        mockMvc.perform(get("/api/linkedin/opportunities").param("contentType", "JOBS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].contentType").value("JOBS"));
+
+        // POSTS returns only post
+        mockMvc.perform(get("/api/linkedin/opportunities").param("contentType", "POSTS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].contentType").value("POSTS"));
+
+        // GROUPS returns only group
+        mockMvc.perform(get("/api/linkedin/opportunities").param("contentType", "GROUPS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].contentType").value("GROUPS"));
+
+        // /api/linkedin/posts also filters by contentType
+        mockMvc.perform(get("/api/linkedin/posts").param("contentType", "GROUPS"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].contentType").value("GROUPS"));
+    }
+
+    @Test
+    void deletesLinkedInOpportunityAndCleansUpOrphanPost() throws Exception {
+        String importPayload = """
+                {
+                  "postUrl": "https://www.linkedin.com/posts/dead_post-activity-7543308476161314817-ZlC1",
+                  "content": "Hiring Java Developer in Pune. Experience: 2-4 years.",
+                  "authorName": "Test Recruiter",
+                  "runAiAnalysis": false
+                }
+                """;
+        MvcResult created = mockMvc.perform(post("/api/linkedin/posts/import")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(importPayload))
+                .andExpect(status().isCreated())
+                .andReturn();
+
+        JsonNode root = objectMapper.readTree(created.getResponse().getContentAsString());
+        long postId = root.get("id").asLong();
+        long oppId = root.get("opportunities").get(0).get("id").asLong();
+        long jobId = root.get("opportunities").get(0).get("jobId").asLong();
+
+        mockMvc.perform(delete("/api/linkedin/opportunities/{id}", oppId))
+                .andExpect(status().isNoContent());
+
+        // Opportunity, linked job, and orphan post are all removed
+        mockMvc.perform(get("/api/linkedin/opportunities"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+        mockMvc.perform(get("/api/linkedin/posts/{id}", postId))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/jobs/{id}", jobId))
+                .andExpect(status().isNotFound());
     }
 }
