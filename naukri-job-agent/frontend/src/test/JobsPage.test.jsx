@@ -48,6 +48,7 @@ describe('JobsPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Build Java, Spring Boot, and React applications.')).toBeInTheDocument();
       expect(screen.getByText('Spring Boot')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Delete$/i })).toBeInTheDocument();
     });
   });
 

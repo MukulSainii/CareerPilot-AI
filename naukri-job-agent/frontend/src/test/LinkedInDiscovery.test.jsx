@@ -90,11 +90,12 @@ describe('LinkedIn discovery integration in JobsPage', () => {
       expect(screen.getByText(/86% • SHORTLIST/i)).toBeInTheDocument();
     });
 
-    // Open details modal and verify recruiter contact section
+    // Open details modal and verify recruiter contact section and Delete button
     fireEvent.click(screen.getByLabelText('View details for Java Full Stack Developer'));
     await waitFor(() => {
       expect(screen.getByText(/Recruiter Contact Details/i)).toBeInTheDocument();
       expect(screen.getByText(/Manual review before applying/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /^Delete$/i })).toBeInTheDocument();
     });
   });
 

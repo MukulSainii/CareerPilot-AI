@@ -1613,7 +1613,16 @@ function JobsPage() {
                 <Typography variant="body2">{selectedJob.jobDescription}</Typography>
               </Box>
             </DialogContent>
-            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+            <DialogActions sx={{ px: 2.5, py: 1.75, justifyContent: 'space-between' }}>
+              <Button
+                variant="outlined"
+                color="error"
+                startIcon={<DeleteOutlinedIcon />}
+                disabled={deleting}
+                onClick={() => setDeleteTarget({ mode: 'single', job: selectedJob })}
+              >
+                Delete
+              </Button>
               <Button variant="contained" onClick={() => setSelectedJob(null)}>
                 Close
               </Button>
@@ -1787,28 +1796,39 @@ function JobsPage() {
                 {selectedOpportunity.hiringSummary || selectedOpportunity.postContentSnippet || 'Not Available'}
               </Typography>
             </DialogContent>
-            <DialogActions sx={{ px: 2.5, py: 1.75 }}>
+            <DialogActions sx={{ px: 2.5, py: 1.75, justifyContent: 'space-between', flexWrap: 'wrap', gap: 1 }}>
               <Button
                 variant="outlined"
-                color="primary"
-                startIcon={<AutoAwesomeIcon />}
-                disabled={analyzingOppId === selectedOpportunity.id}
-                onClick={() => handleAnalyzeLinkedInOpp(selectedOpportunity)}
+                color="error"
+                startIcon={<DeleteOutlinedIcon />}
+                disabled={deleting}
+                onClick={() => setDeleteTarget({ mode: 'linkedin', opportunity: selectedOpportunity })}
               >
-                Analyze with AI
+                Delete
               </Button>
-              <Button
-                variant="outlined"
-                color="success"
-                startIcon={<PlaylistAddCheckIcon />}
-                disabled={preparingOppId === selectedOpportunity.id || !selectedOpportunity.jobId}
-                onClick={() => handlePrepareLinkedInOpp(selectedOpportunity)}
-              >
-                Prepare Application for Approval
-              </Button>
-              <Button variant="contained" onClick={() => setSelectedOpportunity(null)}>
-                Close
-              </Button>
+              <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+                <Button
+                  variant="outlined"
+                  color="primary"
+                  startIcon={<AutoAwesomeIcon />}
+                  disabled={analyzingOppId === selectedOpportunity.id}
+                  onClick={() => handleAnalyzeLinkedInOpp(selectedOpportunity)}
+                >
+                  Analyze with AI
+                </Button>
+                <Button
+                  variant="outlined"
+                  color="success"
+                  startIcon={<PlaylistAddCheckIcon />}
+                  disabled={preparingOppId === selectedOpportunity.id || !selectedOpportunity.jobId}
+                  onClick={() => handlePrepareLinkedInOpp(selectedOpportunity)}
+                >
+                  Prepare Application for Approval
+                </Button>
+                <Button variant="contained" onClick={() => setSelectedOpportunity(null)}>
+                  Close
+                </Button>
+              </Stack>
             </DialogActions>
           </>
         )}
