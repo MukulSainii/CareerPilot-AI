@@ -462,7 +462,8 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
 
     private DiscoveredPost toDiscoveredPost(String link, String title, String snippet) {
         String sourcePostId = LinkedInPostExtractionUtil.extractSourcePostId(null, link);
-        String content = (title != null && !title.isBlank() ? title.trim() + "\n" : "") + snippet.trim();
+        String rawContent = (title != null && !title.isBlank() ? title.trim() + "\n" : "") + snippet.trim();
+        String content = LinkedInPostExtractionUtil.cleanPrimaryPostContent(rawContent);
         LinkedInContentType contentType = LinkedInPostExtractionUtil.classifyContentType(link, content);
         String authorName = contentType == LinkedInContentType.GROUPS ? null : extractAuthorFromTitle(title);
         // Prefer exact Snowflake ID date over fuzzy relative text
@@ -478,9 +479,19 @@ public class AuthorizedSearchApiLinkedInProvider implements LinkedInPostSearchPr
             return null;
         }
         String trimmed = title.trim();
-        // LinkedIn posts frequently use "#hashtag #hashtag ... | Author Name"
+        // LinkedIn topic pages use "Topic | Author Name posted on the topic | LinkedIn"
         if (trimmed.contains("|")) {
             String[] parts = trimmed.split("\\|");
+            for (String part : parts) {
+                String p = part.trim();
+                int postedIdx = p.toLowerCase(Locale.ROOT).indexOf(" posted on the topic");
+                if (postedIdx > 0) {
+                    String author = p.substring(0, postedIdx).trim();
+                    if (!author.isEmpty() && author.length() <= 80) {
+                        return author;
+                    }
+                }
+            }
             if (parts.length >= 2) {
                 String left = parts[0].trim();
                 String right = parts[1].trim();

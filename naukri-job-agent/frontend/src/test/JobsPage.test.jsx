@@ -250,4 +250,46 @@ describe('JobsPage', () => {
       expect(screen.getByText(/Deleted 1 selected job\(s\)/i)).toBeInTheDocument();
     });
   });
+
+  it('hides already-applied jobs from the search listing so they only appear on Applied Jobs', async () => {
+    vi.spyOn(jobService, 'fetchJobs').mockResolvedValue([
+      {
+        id: 10,
+        title: 'Applied Java Role',
+        companyName: 'AlreadyApplied Inc',
+        location: 'Pune',
+        jobDescription: 'Java Spring Boot',
+        source: 'NAUKRI',
+        extractedSkills: [],
+      },
+      {
+        id: 11,
+        title: 'Open Java Role',
+        companyName: 'FreshCorp',
+        location: 'Bangalore',
+        jobDescription: 'Java Spring Boot',
+        source: 'NAUKRI',
+        extractedSkills: [],
+      },
+    ]);
+    vi.spyOn(applicationService, 'fetchApplications').mockResolvedValue([
+      {
+        id: 500,
+        jobId: 10,
+        applicationStatus: 'APPLIED',
+        updatedAt: '2026-12-28T10:00:00Z',
+      },
+    ]);
+
+    render(
+      <MemoryRouter>
+        <JobsPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Open Java Role')).toBeInTheDocument();
+      expect(screen.queryByText('Applied Java Role')).not.toBeInTheDocument();
+    });
+  });
 });

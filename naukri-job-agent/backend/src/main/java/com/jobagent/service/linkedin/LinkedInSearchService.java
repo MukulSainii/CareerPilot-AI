@@ -279,9 +279,10 @@ public class LinkedInSearchService {
             throw new DuplicateResourceException("This LinkedIn hiring post has already been imported.");
         }
 
+        String cleanedContent = LinkedInPostExtractionUtil.cleanPrimaryPostContent(request.content().trim());
         LinkedInContentType contentType = request.contentType() != null && request.contentType() != LinkedInContentType.ALL
                 ? request.contentType()
-                : LinkedInPostExtractionUtil.classifyContentType(request.postUrl(), request.content());
+                : LinkedInPostExtractionUtil.classifyContentType(request.postUrl(), cleanedContent);
         java.time.LocalDate effectiveDate = request.postedDate() != null
                 ? request.postedDate()
                 : LinkedInPostExtractionUtil.extractPostedDateFromLinkedInUrl(postId, request.postUrl());
@@ -290,7 +291,7 @@ public class LinkedInSearchService {
                 contentType,
                 postId,
                 request.postUrl(),
-                request.content().trim(),
+                cleanedContent,
                 effectiveDate,
                 request.authorName(),
                 request.authorProfileUrl(),
@@ -556,7 +557,7 @@ public class LinkedInSearchService {
                 post.getContentType(),
                 post.getSourcePostId(),
                 post.getPostUrl(),
-                post.getContent(),
+                LinkedInPostExtractionUtil.cleanPrimaryPostContent(post.getContent()),
                 post.getPostedDate(),
                 post.getAuthorName(),
                 post.getAuthorProfileUrl(),
@@ -607,7 +608,8 @@ public class LinkedInSearchService {
                 opp.getShortlisted(),
                 opp.getConfidenceScore(),
                 post.getPostUrl(),
-                LinkedInPostExtractionUtil.sanitizeSnippet(post.getContent(), 240),
+                LinkedInPostExtractionUtil.sanitizeSnippet(
+                        LinkedInPostExtractionUtil.cleanPrimaryPostContent(post.getContent()), 240),
                 post.getAuthorName(),
                 post.getAuthorProfileUrl(),
                 post.getExtractionTimestamp(),
